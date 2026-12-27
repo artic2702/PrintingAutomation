@@ -40,7 +40,12 @@ the pages that have colour and the prices, and the student taps: colour, copies,
 sides, yes, and how to pay. Only after "Customize" does the student type, for
 example "1 to 3 colour, rest black, 2 copies" or "print all the pages, front page
 in colour". If the shop does not understand a word, it says so and changes
-nothing. Other typed messages are ignored. An order made there is a real order.
+nothing. The shop also answers questions about the order, prices, opening hours
+and address, with the details from Settings. Other typed messages change nothing.
+An order made there is a real order.
+
+When an order is printed, check the paper and press "Ready, tell student". Only
+then does the student read that it is ready, for now in the test chat only.
 
 **Test mode is on at first.** Finished pages are saved in `test-output` and no
 paper is used. To print on paper, change `PRINT_MODE=test` to `PRINT_MODE=real`

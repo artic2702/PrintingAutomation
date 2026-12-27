@@ -8,6 +8,7 @@ import { randomUUID } from "node:crypto";
 import { UserError } from "../errors.ts";
 import { formatPages, parsePages } from "../pages.ts";
 import type { ChatRow, FileRow, OrderRow, Shop, WaitingChat } from "../shop.ts";
+import { findQuestions } from "./questions.ts";
 import { namePages, readMessage, type Known, type Mode, type Reading } from "./read.ts";
 
 export type Button = { id: string; title: string };
@@ -23,7 +24,9 @@ export type Choice = {
 };
 /** Either buttons or a list, never both. */
 export type Reply = {
-  text: string; buttons: Button[]; list: { button: string; rows: Row[] } | null; showQr: boolean; choice: Choice | null;
+  text: string; buttons: Button[]; list: { button: string; rows: Row[] } | null; showQr: boolean;
+  /** Not there if this message does not change it. */
+  choice?: Choice | null;
   /** The student can type now. */
   typing: boolean;
 };
@@ -56,6 +59,7 @@ type OldState = { step: number; stage: string; colour: number[]; bw: number[]; o
 
 type Change = Extract<Reading, { kind: "change" }>;
 
+const maxText = 1024; // of one message on WhatsApp
 const nothingChanged = "Nothing has changed.";
 const rupees = (paise: number) => `₹${(paise / 100).toLocaleString("en-IN", { minimumFractionDigits: paise % 100 ? 2 : 0 })}`;
 const sorted = (pages: Iterable<number>) => [...new Set(pages)].sort((a, b) => a - b);
@@ -64,20 +68,79 @@ const upper = (text: string) => text[0]!.toUpperCase() + text.slice(1);
 const allPages = (file: FileRow) => Array.from({ length: file.page_count }, (_, i) => i + 1);
 
 /** A new chat. The file may come with it or later. */
-export function startChat(shop: Shop, input: Record<string, unknown>): { id: string; replies: Reply[] } {
+export function startChat(shop: Shop, input: Record<string, unknown>): { id: string; replies: Reply[]; ids: number[] } {
   const { customer, phone } = shop.contact(input);
   // Trusted is set by the shop. Nothing in a message can change it.
   const chat: WaitingChat = { id: randomUUID(), customer, phone, trusted: input.trusted === true ? 1 : 0 };
   const text = messageText(input.text);
-  if (input.fileId !== undefined) return { id: chat.id, replies: [addFile(shop, chat, input.fileId)] };
+  if (input.fileId !== undefined) {
+    const reply = addFile(shop, chat, input.fileId);
+    return { id: chat.id, ...record(shop, chat.id, { text, file: shop.file(input.fileId as string).name }, reply) };
+  }
   shop.saveWaitingChat(chat);
-  return { id: chat.id, replies: text.trim() ? [askFile()] : [] };
+  return { id: chat.id, ...(text.trim() ? record(shop, chat.id, { text }, askFile(shop, text)) : { replies: [], ids: [] }) };
 }
 
-const askFile = (): Reply => ({
-  text: "Please send the file you want to print. If you have sent it, wait a moment while I read it. Then you can tap what you want.",
-  buttons: [], list: null, showQr: false, choice: null, typing: false,
-});
+const plain = (text: string): Reply => ({ text, buttons: [], list: null, showQr: false, typing: false });
+
+function askFile(shop: Shop, text: string): Reply {
+  const answer = answerQuestions(shop, text, "You have no order yet.") ?? (isAboutPrinting(text, 1) ? "" : offTopic(shop));
+  const ask = "Please send the file you want to print. If you have sent it, wait a moment while I read it. Then you can tap what you want.";
+  return { ...plain([answer, ask].filter(Boolean).join("\n")), choice: null };
+}
+
+/** Keeps the messages, so the chat can be opened again. A reply that is too long for WhatsApp becomes two. */
+function record(shop: Shop, chatId: string, student: { text: string; file?: string }, reply: Reply): { replies: Reply[]; ids: number[] } {
+  const lines = reply.text.split("\n"), first: string[] = [];
+  while (lines.join("\n").length > maxText) first.push(lines.shift()!);
+  const replies = [...(first.length ? [plain(first.join("\n"))] : []), { ...reply, text: lines.join("\n") }];
+  const ids = [shop.saveMessage(chatId, "student", { ...student, text: student.text.slice(0, 4096) }), ...replies.map((one) => shop.saveMessage(chatId, "shop", one))];
+  return { replies, ids };
+}
+
+// ---- Questions, and messages that are not about printing ----
+
+const askShop = (shop: Shop) => { const { phone } = shop.settings(); return phone ? `please call the shop: ${phone}.` : "please ask at the counter."; };
+const offTopic = (shop: Shop) => `I can only take print orders here. For anything else, ${askShop(shop)}`;
+
+/** Null if the text has no question that we know. Status is what to say about this student's own order. */
+function answerQuestions(shop: Shop, text: string, status: string): string | null {
+  const topics = findQuestions(text);
+  if (!topics.length) return null;
+  const s = shop.settings();
+  const detail = (name: string, value: string) => (value ? `${upper(name)}: ${value}` : `I do not have the ${name}, so ${askShop(shop)}`);
+  return topics.map((topic) => ({
+    status, prices: `Black and white: ${rupees(s.bw_price)} per page. Colour: ${rupees(s.colour_price)} per page.`,
+    hours: detail("opening hours", s.hours), address: detail("shop's address", s.address),
+  })[topic]).filter(Boolean).join("\n");
+}
+
+/** True for "yes", "all colour" or "page 99": the student should tap. */
+function isAboutPrinting(text: string, pageCount: number): boolean {
+  const reading = readMessage(text, pageCount);
+  return reading.kind !== "ask" || !reading.unknown;
+}
+
+// ---- Messages that the shop starts ----
+
+const readyText = (shop: Shop, order: OrderRow) =>
+  `Your order #${order.id} is ready. Please collect it from ${shop.settings().name}.${order.paid_at ? "" : ` Pay ${rupees(order.total)} when you collect it.`}`;
+
+/** The only way to a student who has not just written. For now it only saves to the test chat. WhatsApp can go here later. */
+function tellStudent(shop: Shop, chatId: string, text: string) {
+  shop.saveMessage(chatId, "shop", plain(text));
+}
+
+/** The shopkeeper has checked the prints. */
+export function orderReady(shop: Shop, orderId: number) {
+  shop.markReady(orderId, (order, chatId) => tellStudent(shop, chatId, readyText(shop, order)));
+}
+
+/** A saved chat, for a screen that shows it. */
+export function openChat(shop: Shop, id: string, after: number) {
+  const waiting = shop.waitingChat(id), { customer, phone, trusted } = waiting ?? shop.chat(id);
+  return { customer, phone, trusted: !!trusted, hasFile: !waiting, messages: shop.messages(id, after) };
+}
 
 /** Text sent before the file or with it is not read: the student taps instead. */
 function addFile(shop: Shop, waiting: WaitingChat, fileId: unknown): Reply {
@@ -110,15 +173,24 @@ function readState(json: string, file: FileRow): State {
 }
 
 /** The student typed something, tapped something or sent a file. */
-export function answer(shop: Shop, id: string, input: Record<string, unknown>): { replies: Reply[] } {
+export function answer(shop: Shop, id: string, input: Record<string, unknown>): { replies: Reply[]; ids: number[] } {
   const text = messageText(input.text);
   const waiting = shop.waitingChat(id);
-  if (waiting) return { replies: [input.fileId !== undefined ? addFile(shop, waiting, input.fileId) : askFile()] };
+  if (waiting) {
+    const reply = input.fileId !== undefined ? addFile(shop, waiting, input.fileId) : askFile(shop, text);
+    return record(shop, id, { text, ...(input.fileId !== undefined && { file: shop.file(input.fileId as string).name }) }, reply);
+  }
   const row = shop.chat(id);
   const file = shop.file(row.file_id);
   const chat = new Chat(shop, row, file, readState(row.state, file));
-  if (input.fileId !== undefined) return { replies: [chat.ask("I already have a file in this chat. Please start a new chat for another file.")] };
-  return { replies: [typeof input.button === "string" ? chat.tapped(input.button) : chat.typed(text)] };
+  if (input.fileId !== undefined) return record(shop, id, { text, file: "Another file" }, chat.ask("I already have a file in this chat. Please start a new chat for another file."));
+  const offered = shop.messages(id).flatMap(({ sender, body }) => (sender === "shop" ? [...(body as Reply).buttons, ...((body as Reply).list?.rows ?? [])] : []));
+  if (typeof input.button === "string") {
+    const title = offered.find((button) => button.id === input.button)?.title ?? "An old button";
+    return record(shop, id, { text: title }, chat.tapped(input.button));
+  }
+  const isTitle = offered.some((button) => button.title.toLowerCase() === text.trim().toLowerCase());
+  return record(shop, id, { text }, chat.typed(text, isTitle));
 }
 
 function messageText(value: unknown): string {
@@ -131,11 +203,14 @@ class Chat {
   private readonly row: ChatRow;
   private readonly file: FileRow;
   private state: State;
+  /** To see if a message changed anything. */
+  private readonly before: string;
   constructor(shop: Shop, row: ChatRow, file: FileRow, state: State) {
     this.shop = shop;
     this.row = row;
     this.file = file;
     this.state = state;
+    this.before = JSON.stringify(state);
   }
 
   // ---- What the student did ----
@@ -148,10 +223,22 @@ class Chat {
   }
 
   /** Counts only in Customize. It never confirms, pays or cancels. */
-  typed(text: string): Reply {
+  typed(text: string, isTitle: boolean): Reply {
     const s = this.state;
     if (s.stage === "customize") return this.read(text, {});
+    const answers = answerQuestions(this.shop, text, this.orderStatus());
+    if (answers !== null) return this.ask(answers);
+    const about = isTitle || isAboutPrinting(text, this.file.page_count) || /\b(cash|upi|qr|gpay|phonepe|paytm|pay|paid)\b/i.test(text);
+    if (!about) return this.ask(offTopic(this.shop));
     return this.ask(s.stage === "done" || s.stage === "closed" ? "" : "Please tap one of the options below.");
+  }
+
+  /** Only this chat's own order. Empty if the next lines say it anyway. */
+  private orderStatus(): string {
+    const s = this.state;
+    if (s.orderId === null) return s.stage === "closed" ? "" : "You have no order yet. It starts when you finish these steps.";
+    const order = this.shop.order(s.orderId);
+    return s.stage === "pay" && order.state === "waiting" ? this.progress(order) : "";
   }
 
   private act(action: string): Reply {
@@ -215,7 +302,10 @@ class Chat {
   /** Reads what the student typed in Customize. Known holds the answers to our questions about it. */
   private read(text: string, known: Known): Reply {
     const s = this.state;
-    const unclear = (why: string) => this.go("customize", `${why} ${nothingChanged}`);
+    const unclear = (why: string) => {
+      const answers = answerQuestions(this.shop, text, this.orderStatus()); // only for text that is no page choice
+      return this.go("customize", answers === null ? `${why} ${nothingChanged}` : /\d/.test(text) ? `${answers}\nI did not use the rest of your message. ${nothingChanged}` : answers);
+    };
     if (/^\s*(go )?back\W*$/i.test(text)) return unclear("To go back, tap the button.");
     const reading = readMessage(text, this.file.page_count, known, this.leftOut());
     if (reading.kind === "ask") {
@@ -427,9 +517,9 @@ class Chat {
   private progress(order: OrderRow): string {
     return {
       waiting: `Order #${order.id} is saved. We print it after you pay ${rupees(order.total)}.`,
-      printing: `Order #${order.id} is printing.`,
+      printing: `Order #${order.id} is printing. I will tell you here when you can collect it.`,
       hold: `Order #${order.id} is delayed at the printer. The shop is looking at it.`,
-      ready: `Order #${order.id} is ready to collect.`,
+      ready: order.ready_at ? readyText(this.shop, order) : `Order #${order.id} is being prepared. I will tell you here when you can collect it.`,
       completed: `Order #${order.id} is finished.`,
       cancelled: `Order #${order.id} was cancelled. Send the file again to start over.`,
     }[order.state] + (order.state === "cancelled" || order.state === "completed" ? "" : " To change it, ask at the counter.");
@@ -439,8 +529,8 @@ class Chat {
 
   private say(lines: (string | false | 0)[], buttons: (readonly [string, string])[] = [], list: Reply["list"] = null): Reply {
     const s = this.state;
-    s.step++;
     s.options = [...buttons.map(([action]) => action), ...(list?.rows ?? []).map((row) => row.id)];
+    if (JSON.stringify(s) !== this.before || !s.step) s.step++; // if nothing changed, the buttons shown before still work
     this.shop.saveChat({ ...this.row, state: JSON.stringify(s) });
     const id = (action: string) => `${s.step}:${action}`;
     return {

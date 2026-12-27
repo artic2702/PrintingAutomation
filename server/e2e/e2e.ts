@@ -55,6 +55,9 @@ try {
     await call("POST", `/api/orders/${order.id}/paid`, {});
     await waitFor(order.id, "ready");
     assert.equal(savedFiles(order.id).length, parts);
+    assert.equal((await call("POST", `/api/orders/${order.id}/handed-over`, {})).status, 409); // the prints are not checked yet
+    await call("POST", `/api/orders/${order.id}/ready`, {});
+    assert.equal((await call("POST", `/api/orders/${order.id}/ready`, {})).status, 409);
     await call("POST", `/api/orders/${order.id}/handed-over`, {});
     assert.equal((await find(order.id)).state, "completed");
     console.log(`ok  ${name}: uploaded, previewed, priced Rs ${rupees}, paid, printed to ${parts} file(s), completed (order ${order.id})`);
@@ -78,6 +81,13 @@ try {
     assert.deepEqual(savedFiles(id), []);
     await call("POST", `/api/orders/${id}/paid`, {});
     await waitFor(id, "ready");
+    const said = async () => (await call("GET", `/api/chats/${chat.id}`)).messages.filter((m: any) => m.sender === "shop" && /ready/.test(m.body.text)).map((m: any) => m.body.text);
+    assert.deepEqual(await said(), []);
+    const status = (await call("POST", `/api/chats/${chat.id}/messages`, { text: "kab milega" })).replies[0].text;
+    assert.match(status, /being prepared/);
+    await call("POST", `/api/orders/${id}/ready`, {});
+    assert.equal((await call("POST", `/api/orders/${id}/ready`, {})).status, 409);
+    assert.deepEqual(await said(), [`Your order #${id} is ready. Please collect it from ${old.name}.`]);
     const saved = savedFiles(id).sort();
     assert.equal(saved.length, parts.length);
     for (const [i, path] of saved.entries()) {
@@ -102,6 +112,7 @@ try {
   assert.equal(trusted.total, 10000);
   assert.equal(trusted.state, "printing");
   await waitFor(trusted.id, "ready");
+  await call("POST", `/api/orders/${trusted.id}/ready`, {});
   assert.equal((await call("POST", `/api/orders/${trusted.id}/handed-over`, {})).status, 409);
   await call("POST", `/api/orders/${trusted.id}/handed-over`, { paid: true });
   console.log("ok  trusted student at exactly Rs 100: printed first, cannot be handed over unpaid");
@@ -132,5 +143,6 @@ try {
   await call("PUT", "/api/settings", {
     name: old.name, bwPrice: old.bw_price / 100, colourPrice: old.colour_price / 100, trustedLimit: old.trusted_limit / 100,
     bwPrinter: old.bw_printer, bwTwoSided: !!old.bw_two_sided, colourPrinter: old.colour_printer, colourTwoSided: !!old.colour_two_sided,
+    phone: old.phone, hours: old.hours, address: old.address,
   });
 }

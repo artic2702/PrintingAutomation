@@ -68,7 +68,7 @@
 
   <section id="view-messages" class="view" aria-label="Student messages" hidden>
     <header class="top">
-      <div><h1>Try a student message</h1><p class="soft">Send a file, then tap the choices, as a student does. Typing counts only after “Customize”. An order you confirm here is a real order.</p></div>
+      <div><h1>Try a student message</h1><p class="soft">Send a file, then tap the choices, as a student does. Typing counts only after “Customize”, or as a question. An order you confirm here is a real order.</p></div>
       <button type="button" id="chat-again">New chat</button>
     </header>
     <div class="desk">
@@ -123,17 +123,20 @@
             </div>
           </section>
           <section class="group" id="set-prices">
-            <div><h2>Prices</h2><p class="soft">New orders use these. Older orders keep their price.</p></div>
+            <div><h2>Prices</h2><p class="soft">New orders use these. Older orders keep their price. Students see the page prices.</p></div>
             <div class="fields">
               <label>Black and white, per page (₹) <input name="bwPrice" type="number" min="0" step="0.01" required></label>
               <label>Colour, per page (₹) <input name="colourPrice" type="number" min="0" step="0.01" required></label>
+              <label>Trusted students print first up to (₹) <input name="trustedLimit" type="number" min="0" step="0.01" required></label>
             </div>
           </section>
           <section class="group" id="set-shop">
-            <div><h2>Shop</h2><p class="soft">Your name and your limit for printing before payment.</p></div>
+            <div><h2>Shop details</h2><p class="soft">Students see these when they ask. Leave a field empty if you do not want to share it.</p></div>
             <div class="fields">
               <label>Shop name <input name="name" maxlength="80" required></label>
-              <label>Trusted students print first up to (₹) <input name="trustedLimit" type="number" min="0" step="0.01" required></label>
+              <label>Phone (optional) <input name="phone" type="tel" maxlength="20" autocomplete="off"></label>
+              <label>Opening hours (optional) <input name="hours" maxlength="80" placeholder="Mon-Sat, 9 am to 7 pm" autocomplete="off"></label>
+              <label>Address (optional) <input name="address" maxlength="160" autocomplete="off"></label>
             </div>
           </section>
         </div>

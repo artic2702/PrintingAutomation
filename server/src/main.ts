@@ -8,7 +8,7 @@ import { detectKind } from "./filetypes.ts";
 import { readBody, send, sendError, sendJson } from "./http.ts";
 import { formatPages, parsePages } from "./pages.ts";
 import { Shop } from "./shop.ts";
-import { answer, startChat } from "./chat/chat.ts";
+import { answer, openChat, orderReady, startChat } from "./chat/chat.ts";
 
 const port = Number(process.env.PORT ?? 8090);
 const dataDir = process.env.DATA_DIR ?? "/data";
@@ -71,7 +71,7 @@ const statics: Record<string, [string, string]> = {
 };
 
 async function handle(req: IncomingMessage, res: ServerResponse) {
-  const { pathname } = new URL(req.url ?? "/", "http://localhost");
+  const { pathname, searchParams } = new URL(req.url ?? "/", "http://localhost");
   if (pathname === "/health") return sendJson(res, 200, { ok: true });
   requireLocal(req);
   res.setHeader("x-content-type-options", "nosniff");
@@ -146,13 +146,17 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
   }
   if (route === "POST /api/orders") return sendJson(res, 201, shop.createOrder(await readJson(req)));
   if (route === "POST /api/chats") return sendJson(res, 201, startChat(shop, await readJson(req)));
+  if ((match = /^GET \/api\/chats\/([0-9a-f-]{36})$/.exec(route))) {
+    return sendJson(res, 200, openChat(shop, match[1]!, Number(searchParams.get("after")) || 0));
+  }
   if ((match = /^POST \/api\/chats\/([0-9a-f-]{36})\/messages$/.exec(route))) {
     return sendJson(res, 200, answer(shop, match[1]!, await readJson(req)));
   }
-  if ((match = /^POST \/api\/orders\/(\d{1,15})\/(paid|handed-over|print-again|cancel)$/.exec(route))) {
+  if ((match = /^POST \/api\/orders\/(\d{1,15})\/(paid|ready|handed-over|print-again|cancel)$/.exec(route))) {
     const id = Number(match[1]);
     const body = await readJson(req);
     if (match[2] === "paid") shop.markPaid(id);
+    else if (match[2] === "ready") orderReady(shop, id);
     else if (match[2] === "handed-over") shop.handOver(id, body.paid === true);
     else if (match[2] === "print-again") shop.printAgain(id);
     else shop.cancel(id);

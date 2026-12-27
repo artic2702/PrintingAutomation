@@ -228,6 +228,7 @@ td .name:focus-visible { outline: 3px solid var(--focus); }
 .fields { display: flex; flex-wrap: wrap; align-items: end; gap: 16px; }
 .fields label { flex: 0 1 290px; }
 #set-prices .fields label { flex-basis: 240px; }
+#set-prices .fields label:last-child { flex-basis: 300px; }
 .fields input { font-size: 18px; font-weight: 600; }
 #qr-now, #qr-none { width: 222px; height: 222px; }
 #qr-now { object-fit: contain; padding: 8px; background: #fff; border: 1px solid var(--line); }

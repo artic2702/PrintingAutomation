@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { answer, startChat, type Reply } from "../src/chat/chat.ts";
+import { answer, openChat, orderReady, startChat, type Reply } from "../src/chat/chat.ts";
 import { openDatabase } from "../src/db.ts";
 import { parsePages } from "../src/pages.ts";
 import { Shop } from "../src/shop.ts";
@@ -11,6 +11,7 @@ const settings = {
   bwPrinter: "BW", bwTwoSided: true, colourPrinter: "COL", colourTwoSided: false,
 };
 const newShop = () => { const shop = new Shop(openDatabase(":memory:"), 1); shop.saveSettings(settings); return shop; };
+const offTopic = "I can only take print orders here. For anything else, please ask at the counter.\n";
 const wrongTap = "Please tap one of the options below.";
 
 /** WhatsApp's limits, and no page that the file does not have. */
@@ -254,13 +255,13 @@ test("typed text changes nothing at any tap step", () => {
     const before = chat.tap(...step);
     for (const text of texts) {
       const reply = chat.say(text);
-      assert.ok(reply.text.startsWith(`${wrongTap}\n`) && before.text.endsWith(reply.text.split("\n").at(-1)!), `${step}: ${reply.text}`);
+      assert.ok((reply.text.startsWith(`${wrongTap}\n`) || text === "i am trusted" && reply.text.startsWith(offTopic)) && before.text.endsWith(reply.text.split("\n").at(-1)!), `${step}: ${reply.text}`);
       assert.deepEqual([titles(reply), reply.choice], [titles(before), before.choice], `${step}, "${text}"`);
     }
   }
   assert.deepEqual([chat.orders().length, chat.orders()[0]!.state, chat.orders()[0]!.pay_by], [1, "waiting", null]);
   chat.tap("UPI QR");
-  for (const text of texts) assert.equal(chat.say(text).text, "Order #1 is saved. We print it after you pay ₹24. To change it, ask at the counter.");
+  for (const text of texts) assert.equal(chat.say(text).text.replace(offTopic, ""), "Order #1 is saved. We print it after you pay ₹24. To change it, ask at the counter.");
   assert.equal(chat.orders()[0]!.paid_at, null);
 });
 
@@ -402,6 +403,137 @@ test("thousands of random taps and texts stay within every limit and rule", () =
   assert.ok(orders > 30, String(orders));
 });
 
+const printed = (chat: ReturnType<typeof begin>) => { if (chat.orders()[0]!.state === "waiting") chat.shop.markPaid(1); chat.shop.finishJob(chat.shop.claimJob()!.id, null); };
+const toldReady = (chat: ReturnType<typeof begin>) => chat.shop.messages(chat.id).filter((m) => / is ready\./.test((m.body as Reply).text) && m.sender === "shop").map((m) => (m.body as Reply).text);
+
+test("the student reads 'ready' only after the shop presses it, and once", () => {
+  const chat = begin();
+  const quiet = () => { const { text } = chat.say("is my order ready?"); assert.doesNotMatch(text, /ready/i); return text; };
+  assert.match(quiet(), /^You have no order yet\. It starts when you finish these steps\.\nLab record/);
+  chat.tap("All colour", "1 copy", "Yes, correct");
+  assert.match(quiet(), /^Order #1 is saved\. We print it after you pay ₹100[^]*How will you pay/);
+  chat.tap("Pay at counter");
+  assert.equal(quiet(), "Order #1 is saved. We print it after you pay ₹100. To change it, ask at the counter.");
+  chat.shop.markPaid(1);
+  assert.match(quiet(), /^Order #1 is printing\. I will tell you here when you can collect it\./);
+  chat.shop.finishJob(chat.shop.claimJob()!.id, null);
+  assert.match(quiet(), /^Order #1 is being prepared\. I will tell you here/);
+  assert.deepEqual(toldReady(chat), []);
+  orderReady(chat.shop, 1);
+  assert.throws(() => orderReady(chat.shop, 1), /already changed/);
+  assert.deepEqual(toldReady(chat), ["Your order #1 is ready. Please collect it from Test."]);
+  assert.equal(chat.say("ho gaya kya").text, "Your order #1 is ready. Please collect it from Test. To change it, ask at the counter.");
+  chat.shop.printAgain(1);
+  assert.match(quiet(), /is printing/);
+  chat.shop.finishJob(chat.shop.claimJob()!.id, null);
+  assert.match(quiet(), /being prepared/);
+  orderReady(chat.shop, 1);
+  const before = chat.shop.messages(chat.id).length;
+  chat.shop.handOver(1, false);
+  assert.equal(chat.shop.messages(chat.id).length, before); // handing over sends nothing
+  assert.equal(chat.say("status").text, "Order #1 is finished.");
+});
+
+test("an unpaid trusted order says what to pay, and an order without a chat sends nothing", () => {
+  const chat = begin({ trusted: true });
+  chat.tap("All colour", "1 copy", "Yes, correct", "Pay at counter");
+  printed(chat);
+  orderReady(chat.shop, 1);
+  assert.deepEqual(toldReady(chat), ["Your order #1 is ready. Please collect it from Test. Pay ₹100 when you collect it."]);
+  const shop = newShop();
+  shop.addFile("f", "a.pdf", 2);
+  shop.createOrder({ fileId: "f", customer: "Counter", copies: 1 });
+  shop.markPaid(1);
+  shop.finishJob(shop.claimJob()!.id, null);
+  orderReady(shop, 1);
+  assert.equal((shop.overview().orders[0] as { chat_id: string | null }).chat_id, null);
+  assert.equal(shop.settings().name, "Test");
+});
+
+test("the status is only about the student's own order", () => {
+  const shop = newShop();
+  const one = begin({ shop }), two = begin({ shop });
+  one.tap("All colour", "1 copy", "Yes, correct", "Pay at counter");
+  shop.markPaid(1);
+  assert.match(two.say("is order 1 ready").text, /^You have no order yet/);
+  two.tap("All black and white", "1 copy", "One side", "Yes, correct", "Pay at counter");
+  assert.match(two.say("is order 1 ready").text, /^Order #2 is saved/);
+  shop.finishJob(shop.claimJob()!.id, null);
+  orderReady(shop, 1);
+  assert.deepEqual([toldReady(one).length, toldReady(two).length], [1, 0]);
+});
+
+const details = { phone: "98765 43210", hours: "Mon-Sat, 9 am to 7 pm", address: "Gate 2, College Road" };
+const asked: [string, string, string][] = [ // the text, and the answer with and without details
+  ["rate kya hai", "Black and white: ₹2 per page. Colour: ₹10 per page.", "Black and white: ₹2 per page. Colour: ₹10 per page."],
+  ["when do you close?", "Opening hours: Mon-Sat, 9 am to 7 pm", "I do not have the opening hours, so please ask at the counter."],
+  ["shop kahan hai", "Shop's address: Gate 2, College Road", "I do not have the shop's address, so please ask at the counter."],
+  ["who won the match", "I can only take print orders here. For anything else, please call the shop: 98765 43210.", offTopic.trim()],
+];
+test("questions are answered at every step, change nothing, and the buttons shown before still work", () => {
+  for (const full of [true, false]) for (const [text, withDetails, without] of asked) {
+    const want = full ? withDetails : without;
+    const shop = newShop();
+    if (full) shop.saveSettings({ ...settings, ...details });
+    const waiting = startChat(shop, { customer: "Ravi", text });
+    assert.equal(check(waiting.replies[0]!).text.split("\n")[0], want);
+    assert.match(waiting.replies[0]!.text, /\nPlease send the file/);
+    const chat = begin({ shop, pages: 4, found: "" });
+    const steps = [null, "Customize", "Go back", "All black and white", "More", "3 copies", "Both sides", "Change", "Copies", "2 copies", "Yes, correct", "Pay at counter"];
+    for (const [i, step] of steps.entries()) {
+      if (step) chat.tap(step);
+      const { text: shown, choice, ...before } = chat.last();
+      const reply = chat.say(text);
+      if (shown.startsWith("Your file has") && want.startsWith("I can only")) assert.match(reply.text, /^I did not understand "who won match"/);
+      else if (i < steps.length - 1) assert.ok(reply.text.startsWith(`${want}\n`) && reply.text.endsWith(shown.split("\n").at(-1)!), `${step}: ${reply.text}`);
+      else assert.equal(reply.text, `${want}\nOrder #1 is saved. We print it after you pay ₹16. To change it, ask at the counter.`);
+      const { text: _, choice: after, ...now } = reply;
+      assert.deepEqual([now, after], [before, choice], String(step)); // also the same button ids
+    }
+    assert.equal(chat.orders().length, 1);
+  }
+});
+
+test("in Customize, page instructions come first", () => {
+  const chat = begin();
+  chat.tap("Customize");
+  assert.match(chat.say("colour kitne ka hai").text, /^Black and white: ₹2 per page\. Colour: ₹10 per page\.\nYour file has 10 pages/);
+  assert.match(chat.say("1-3 colour, rest black, 2 copies, price?").text, /per page\.\nI did not use the rest of your message\. Nothing has changed\.\nYour file/);
+  assert.deepEqual([chat.last().choice!.copies, chat.last().choice!.colour], [1, ""]);
+  assert.match(chat.say("make it nice").text, /^I did not understand "nice"/);
+  assert.equal(chat.say("1-3 colour").text, "What about pages 4-10?");
+});
+
+test("a chat can be opened again with all its messages", () => {
+  const shop = newShop();
+  const { id } = startChat(shop, { customer: "Ravi", phone: "98765 43210", text: "hello" });
+  shop.addFile("again", "Lab.pdf", 4, Date.now(), "");
+  const first = answer(shop, id, { fileId: "again", text: "please" });
+  answer(shop, id, { button: first.replies[0]!.buttons[1]!.id });
+  const chat = openChat(shop, id, 0);
+  assert.deepEqual([chat.customer, chat.phone, chat.trusted, chat.hasFile], ["Ravi", "98765 43210", false, true]);
+  assert.deepEqual(chat.messages.map((m) => [m.sender, m.body.file ?? "", String(m.body.text).split("\n")[0]]), [["student", "", "hello"], ["shop", "", "Please send the file you want to print. If you have sent it, wait a moment while I read it. Then you can tap what you want."],
+    ["student", "Lab.pdf", "please"], ["shop", "", "Lab.pdf has 4 pages."], ["student", "", "All colour"], ["shop", "", "How many copies? One copy is ₹40."]]);
+  assert.deepEqual(openChat(shop, id, first.ids.at(-1)!).messages.length, 2);
+  shop.fileDeleted("again");
+  assert.throws(() => openChat(shop, id, 0), /chat is over/);
+  assert.equal(shop.messages(id).length, 0);
+});
+
+test("a very long answer becomes two messages", () => {
+  const shop = newShop();
+  shop.saveSettings({ ...settings, name: "n".repeat(80), phone: "+91 98765 43210", hours: "h".repeat(80), address: "a".repeat(160) });
+  const odd = Array.from({ length: 250 }, (_, i) => i * 2 + 1).join(",");
+  const chat = begin({ shop, pages: 500, found: odd });
+  chat.tap("Customize");
+  chat.say("odd pages colour, rest black");
+  chat.tap("1 copy");
+  const { replies } = answer(shop, chat.id, { text: "price, address and timing? is my order ready" });
+  replies.forEach((reply) => check(reply));
+  assert.match(replies.map((r) => r.text).join("\n"), /You have no order[^]*per page[^]*hhh[^]*aaa[^]*Is this right/);
+  assert.deepEqual(replies.at(-1)!.buttons.map((b) => b.title), confirm);
+});
+
 test("chats go away with the file", () => {
   const chat = begin();
   for (const id of chat.shop.expiredFiles(Date.now() + 25 * 3_600_000)) chat.shop.fileDeleted(id);
@@ -415,11 +547,15 @@ test("an older database keeps its orders", async () => {
   shop.addFile("f", "a.pdf", 2);
   shop.createOrder({ fileId: "f", customer: "Old", copies: 1 });
   const raw = new DatabaseSync(path); // back to the earlier version
-  raw.exec("DROP TABLE chats; ALTER TABLE files DROP COLUMN colour_found; ALTER TABLE orders DROP COLUMN pay_by");
+  raw.exec("DROP TABLE chats; DROP TABLE chat_messages; ALTER TABLE shops DROP COLUMN phone; ALTER TABLE shops DROP COLUMN hours; ALTER TABLE shops DROP COLUMN address; ALTER TABLE orders DROP COLUMN ready_at; UPDATE orders SET state = 'ready', paid_at = 1; ALTER TABLE files DROP COLUMN colour_found; ALTER TABLE orders DROP COLUMN pay_by");
   raw.close();
   const again = new Shop(openDatabase(path), 1);
   assert.equal(again.order(1).customer, "Old");
   assert.equal(again.order(1).pay_by, null);
-  again.markPaid(1);
-  assert.equal(again.claimJob()?.orderId ?? null, null); // no printers chosen: on hold, as before
+  // It was "ready" by the old rule: nobody confirmed the prints, and nothing was sent.
+  assert.deepEqual([again.order(1).state, again.order(1).ready_at, again.settings().phone], ["ready", null, ""]);
+  assert.throws(() => again.handOver(1, false), /Check the prints first/);
+  orderReady(again, 1);
+  again.handOver(1, false);
+  assert.equal(again.order(1).state, "completed");
 });

@@ -54,8 +54,41 @@ test("nothing prints until it is marked paid", () => {
   assert.equal(job.orderId, id);
   shop.finishJob(job.id, null);
   assert.equal(state(id), "ready");
+  assert.throws(() => shop.handOver(id, false), /Check the prints first/);
+  shop.markReady(id, () => assert.fail("this order has no chat"));
   shop.handOver(id, false);
   assert.equal(state(id), "completed");
+});
+
+test("ready is pressed once for each print, and only after printing", () => {
+  const { shop, order } = setup();
+  const { id } = order(), tell = () => {};
+  assert.throws(() => shop.markReady(id, tell), /already changed/);
+  shop.markPaid(id);
+  assert.throws(() => shop.markReady(id, tell), /already changed/);
+  shop.finishJob(shop.claimJob()!.id, null);
+  assert.equal(shop.order(id).ready_at, null);
+  shop.markReady(id, tell, 5000);
+  assert.throws(() => shop.markReady(id, tell), /already changed/);
+  assert.equal(shop.order(id).ready_at, 5000);
+  shop.printAgain(id);
+  assert.equal(shop.order(id).ready_at, null);
+  assert.throws(() => shop.markReady(id, tell), /already changed/);
+  shop.finishJob(shop.claimJob()!.id, null);
+  assert.throws(() => shop.handOver(id, false), /Check the prints first/);
+  shop.markReady(id, tell);
+  shop.handOver(id, false);
+  assert.throws(() => shop.markReady(id, tell), /already changed/);
+});
+
+test("shop details are optional and checked", () => {
+  const { shop } = setup();
+  assert.deepEqual([shop.settings().phone, shop.settings().hours, shop.settings().address], ["", "", ""]);
+  shop.saveSettings({ ...settings, phone: " 98765 43210 ", hours: "Mon-Sat,\n9 am to 7 pm", address: "Gate 2" });
+  assert.deepEqual([shop.settings().phone, shop.settings().hours, shop.settings().address], ["98765 43210", "Mon-Sat, 9 am to 7 pm", "Gate 2"]);
+  assert.throws(() => shop.saveSettings({ ...settings, phone: "call me" }), /phone number/);
+  assert.throws(() => shop.saveSettings({ ...settings, hours: "x".repeat(81) }), /opening hours/);
+  assert.throws(() => shop.saveSettings({ ...settings, address: "x".repeat(161) }), /address/);
 });
 
 test("a trusted student prints first up to the limit, and pays at collection", () => {
@@ -69,6 +102,7 @@ test("a trusted student prints first up to the limit, and pays at collection", (
   assert.equal(over.state, "waiting");
   assert.equal(order({}).state, "waiting");
   shop.finishJob(shop.claimJob()!.id, null);
+  shop.markReady(at.id, () => {});
   assert.throws(() => shop.handOver(at.id, false), /not paid/);
   shop.handOver(at.id, true);
   assert.equal(state(at.id), "completed");
@@ -159,6 +193,7 @@ test("files expire a day after collection, and unused uploads after a day", () =
   const open = order(), done = order();
   shop.markPaid(done.id);
   shop.finishJob(shop.claimJob()!.id, null);
+  shop.markReady(done.id, () => {});
   shop.handOver(done.id, false, now);
   shop.addFile("unused", "b.pdf", 1, now);
   assert.deepEqual(shop.expiredFiles(now + 23 * hour), []);

@@ -68,6 +68,16 @@ CREATE TABLE IF NOT EXISTS chats (
   state TEXT NOT NULL
 ) STRICT;
 
+-- What was said in a chat. body is JSON. A chat can still be in waiting_chats, so there is no reference.
+CREATE TABLE IF NOT EXISTS chat_messages (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  chat_id TEXT NOT NULL,
+  sender TEXT NOT NULL CHECK (sender IN ('student','shop')),
+  body TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+) STRICT;
+CREATE INDEX IF NOT EXISTS messages_by_chat ON chat_messages (chat_id, id);
+
 -- Chats whose file has not come yet, or is still being read.
 CREATE TABLE IF NOT EXISTS waiting_chats (
   id TEXT PRIMARY KEY,
@@ -92,6 +102,9 @@ export function openDatabase(path: string): DatabaseSync {
   db.exec(schema);
   addColumn(db, "files", "colour_found", "TEXT"); // pages that seem to have colour; null if not checked
   addColumn(db, "orders", "pay_by", "TEXT"); // what the student said: 'upi' or 'counter'
+  // The state 'ready' only says that Windows took the pages. This is when the shop checked the paper.
+  addColumn(db, "orders", "ready_at", "INTEGER");
+  for (const detail of ["phone", "hours", "address"]) addColumn(db, "shops", detail, "TEXT NOT NULL DEFAULT ''");
   db.exec("INSERT OR IGNORE INTO shops (id, name) VALUES (1, 'My print shop')");
   return db;
 }

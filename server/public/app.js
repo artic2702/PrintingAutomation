@@ -29,7 +29,7 @@ async function api(method, path, body, headers = {}) {
     response = await fetch(path, { method, body: isJson ? JSON.stringify(body) : body, headers: isJson ? { "content-type": "application/json" } : headers });
   } catch { throw new Error("The server is not answering. Is it running?"); }
   const result = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(result.error ?? "Something went wrong. Try again");
+  if (!response.ok) throw Object.assign(new Error(result.error ?? "Something went wrong. Try again"), { status: response.status });
   return result;
 }
 const upload = (file) => api("POST", "/api/files", file, { "x-file-name": encodeURIComponent(file.name), "content-type": "application/octet-stream" });
@@ -79,10 +79,11 @@ let showCompleted = false;
 let shownLane = "waiting";
 const busy = new Set();
 
+const toCheck = (o) => o.state === "ready" && !o.ready_at; // printed, but nobody has looked at the paper yet
 const lanes = [
-  { key: "waiting", title: "Waiting for payment", states: ["waiting"], empty: "No one is waiting to pay. Press “Add an order” when a student brings a file." },
-  { key: "printing", title: "Printing", states: ["hold", "printing"], empty: "Nothing is printing. Orders come here when you mark them paid." },
-  { key: "ready", title: "Ready to collect", states: ["ready"], empty: "Nothing to collect. Printed orders wait here for the student." },
+  { key: "waiting", title: "Waiting for payment", has: (o) => o.state === "waiting", empty: "No one is waiting to pay. Press “Add an order” when a student brings a file." },
+  { key: "printing", title: "Printing and checking", has: (o) => ["hold", "printing"].includes(o.state) || toCheck(o), empty: "Nothing to print or check. Orders come here when you mark them paid." },
+  { key: "ready", title: "Ready to collect", has: (o) => o.state === "ready" && !toCheck(o), empty: "Nothing to collect. Orders come here when you have checked the prints and press “Ready”." },
 ];
 
 async function refresh() {
@@ -177,9 +178,9 @@ function draw() {
 
   const text = searchText(), now = new Map();
   for (const lane of lanes) {
-    const all = orders.filter((o) => lane.states.includes(o.state));
-    // Problems come first, and then the oldest.
-    const list = all.filter((o) => matches(o, text)).sort((a, b) => (b.state === "hold") - (a.state === "hold") || a.id - b.id);
+    const all = orders.filter(lane.has);
+    // Problems come first, then prints to check, and then the oldest.
+    const list = all.filter((o) => matches(o, text)).sort((a, b) => (b.state === "hold") - (a.state === "hold") || toCheck(b) - toCheck(a) || a.id - b.id);
     for (const o of all) now.set(o.id, lane.key);
     lane.count.textContent = lane.tab.lastChild.textContent = text ? `${list.length} of ${all.length}` : all.length;
     lane.none.remove();
@@ -201,16 +202,19 @@ function actions(o) {
   const again = { label: "Print again", run: () => askFirst(`Print order ${o.id} again?`, "It uses paper again.", "Print again", () => act(o, "print-again", {}, `Printing again: order ${o.id}`), false) };
   const paid = { label: "Mark paid and print", run: () => act(o, "paid", {}, data.agent.connected ? `Paid and printing: ${o.customer}, order ${o.id}` : `Paid: order ${o.id}. It prints when the print program is running.`) };
   const qr = data.settings.qr_type && { label: "Show QR", run: () => showQr(o, paid) };
+  const chat = o.chat_id && { label: "Show chat", run: () => { openChat(o.chat_id); location.hash = "messages"; } };
+  const ready = o.chat_id ? { label: "Ready, tell student", run: () => act(o, "ready", {}, `Ready: order ${o.id}. Told in the test chat only.`) }
+    : { label: "Ready", run: () => act(o, "ready", {}, `Ready: order ${o.id}`) };
   return {
-    waiting: { main: paid, others: [qr, cancel] },
-    printing: { others: o.at_printer ? [] : [cancel] },
-    hold: { main: { label: "Print again", run: () => act(o, "print-again", {}, `Printing again: order ${o.id}`) }, others: [cancel] },
-    ready: {
+    waiting: { main: paid, others: [qr, chat, cancel] },
+    printing: { others: [chat, !o.at_printer && cancel] },
+    hold: { main: { label: "Print again", run: () => act(o, "print-again", {}, `Printing again: order ${o.id}`) }, others: [chat, cancel] },
+    ready: toCheck(o) ? { main: ready, others: [again, chat] } : {
       main: o.paid_at ? { label: "Handed over", run: () => act(o, "handed-over", {}, `Handed over: order ${o.id}`) }
         : { label: `${money(o.total)} paid and handed over`, run: () => act(o, "handed-over", { paid: true }, `Paid and handed over: order ${o.id}`) },
-      others: [again],
+      others: [again, chat],
     },
-    completed: { others: [] },
+    completed: { others: [chat] },
   }[o.state];
 }
 
@@ -230,7 +234,10 @@ function stateLine(o) {
   if (o.state === "hold") return h("p", { className: "state held", textContent: `On hold. ${sentence(o.problem)}` });
   // An order with any colour page is printed on the colour printer.
   if (o.state === "printing") return h("p", { className: "state now", textContent: o.at_printer ? `Printing on the ${o.colour_pages ? "colour" : "black-and-white"} printer` : "Waiting for the printer" });
-  if (o.state === "ready" && !o.paid_at) return h("p", { className: "state", textContent: "Not paid yet" });
+  if (toCheck(o)) return h("p", { className: "state now", textContent: "Printed. Check the paper" });
+  if (o.state === "ready" && (o.chat_id || !o.paid_at)) {
+    return h("p", { className: "state", textContent: [!o.paid_at && "Not paid yet", o.chat_id && "Student told in the test chat only"].filter(Boolean).join(". ") });
+  }
   return null;
 }
 function placed(o) {
@@ -328,7 +335,7 @@ function drawPanel() {
     rows(bwRow(o.bw_count, o.bw_count * o.bw_price), colourRow(o.colour_count, o.colour_count * o.colour_price), copiesRow(o.copies, o.two_sided),
       ["Pages", spaced(o.pages)],
       o.paid_at ? ["Paid", `at ${when(o.paid_at)}`] : ["Paying by", { upi: "UPI QR", counter: "At the counter" }[o.pay_by] ?? "Not paid yet"],
-      o.trusted && ["Student", "Trusted, can pay at collection"], ["Phone", o.phone], o.closed_at && ["Handed over", `at ${when(o.closed_at)}`],
+      o.trusted && ["Student", "Trusted, can pay at collection"], ["Phone", o.phone], o.ready_at && ["Ready", `at ${when(o.ready_at)}`], o.closed_at && ["Handed over", `at ${when(o.closed_at)}`],
       ["Total", money(o.total), "total"]),
     stateLine(o),
     o.state === "waiting" && h("p", { textContent: cash ? `Take ${money(o.total)} at the counter before you print.` : `Check that ${money(o.total)} has arrived in your UPI app before you print.` }),
@@ -531,6 +538,10 @@ const chatLog = $("#chat-log");
 const chatPicker = $("#chat-file input");
 let chatId = null;
 let chatBusy = false;
+let chatSending = 0; // requests that will bring their own answers
+let chatLast = 0; // the last message that the server gave us
+const chatSeen = new Set(); // messages that are on the screen already
+const chatKey = "chat"; // the chat to show again after a reload
 let chatPicked = null; // a file that is chosen but not sent
 const chatError = (text) => { $("#chat .error").textContent = text; };
 
@@ -546,6 +557,9 @@ $("#chat-picked button").onclick = () => { pickFile(null); $("#chat-text").focus
 
 function newChat() {
   chatId = null;
+  chatLast = 0;
+  chatSeen.clear();
+  localStorage.removeItem(chatKey);
   chatBusy = false;
   pickFile(null);
   $("#chat-text").value = "";
@@ -574,9 +588,16 @@ function showChoice(c) {
 }
 
 const toEnd = () => { chatLog.scrollTop = chatLog.scrollHeight; };
-function addMessage(who, ...content) {
+// Stay at the last message when the chat gets shorter, such as when a notice appears above it.
+let atEnd = true, chatHeight = 0;
+chatLog.addEventListener("scroll", () => {
+  // With a new height, the observer below comes next and needs the answer from before.
+  if (chatLog.clientHeight === chatHeight) atEnd = chatLog.scrollHeight - chatHeight - chatLog.scrollTop < 4;
+});
+new ResizeObserver(() => { chatHeight = chatLog.clientHeight; if (atEnd) toEnd(); }).observe(chatLog);
+function addMessage(who, at, ...content) {
   chatLog.querySelector(".empty")?.remove();
-  const bubble = h("div", { className: "bubble" }, ...content, h("time", { textContent: clock(Date.now()) }));
+  const bubble = h("div", { className: "bubble" }, ...content, h("time", { textContent: clock(at) }));
   const message = h("div", { className: `message ${who}` }, bubble);
   chatLog.append(message);
   toEnd();
@@ -585,10 +606,10 @@ function addMessage(who, ...content) {
 /** The total stands out, as in the approved design. */
 const say = (text) => h("p", {}, ...text.split(/^(Total: .*)$/m).map((part, i) => (i % 2 ? h("strong", { textContent: part }) : part)));
 
-function showReplies(replies, tapped = false) {
+function showReplies(replies, tapped = false, at = Date.now()) {
   for (const reply of replies) {
     for (const old of chatLog.querySelectorAll(".choices")) old.classList.add("old");
-    const message = addMessage("shop", say(reply.text), reply.showQr && h("img", { src: `/api/qr?${Date.now()}`, alt: "UPI QR code of the shop", onload: toEnd }));
+    const message = addMessage("shop", at, say(reply.text), reply.showQr && h("img", { src: `/api/qr?${Date.now()}`, alt: "UPI QR code of the shop", onload: toEnd }));
     // Old buttons stay, as they do on a phone. The server ignores them safely.
     const send = (choice) => sendChat({ button: choice.id }, choice.title);
     const choices = h("div", { className: "choices" }, ...reply.buttons.map((b) => button(b.title, () => send(b))));
@@ -599,20 +620,64 @@ function showReplies(replies, tapped = false) {
     }
     if (choices.children.length) message.append(choices);
     if (tapped) ((!reply.typing && choices.children[0]) || $("#chat-text")).focus({ preventScroll: true }); // the next choice, also with the keyboard
-    showChoice(reply.choice);
+    if (reply.choice !== undefined) showChoice(reply.choice);
     toEnd();
   }
 }
+
+/** Sends for this chat, and remembers which messages are on the screen. */
+async function post(path, body) {
+  chatSending++;
+  try {
+    const result = await api("POST", path, body);
+    for (const id of result.ids) chatSeen.add(id);
+    return result;
+  } finally { chatSending--; }
+}
+function lockStudent() {
+  for (const input of chatStart.querySelectorAll("input")) input.disabled = true;
+  $("#chat-start-help").textContent = "Press “New chat” to change this.";
+  chatStart.classList.add("started");
+}
+function openChat(id) {
+  newChat();
+  chatId = id;
+  localStorage.setItem(chatKey, id);
+  chatLog.replaceChildren(h("p", { className: "empty", textContent: "No messages are saved for this chat yet." }));
+  return updateChat();
+}
+/** Shows messages that did not come as an answer, such as "your order is ready", and a whole chat after a reload. */
+async function updateChat() {
+  if (chatId === null || chatSending) return;
+  const id = chatId;
+  let chat;
+  try { chat = await api("GET", `/api/chats/${id}?after=${chatLast}`); }
+  catch (problem) { if (id === chatId && problem.status === 404) newChat(); return; }
+  if (id !== chatId || chatSending) return;
+  if (!chatStart.classList.contains("started")) {
+    const f = chatStart.elements;
+    [f.customer.value, f.phone.value, f.trusted.checked] = [chat.customer, chat.phone, chat.trusted];
+    $("#chat-file").hidden = chat.hasFile;
+    lockStudent();
+  }
+  for (const { id: number, sender, body, created_at: at } of chat.messages) {
+    chatLast = number;
+    if (chatSeen.has(number)) continue;
+    chatSeen.add(number);
+    if (sender === "shop") showReplies([body], false, at);
+    else addMessage("student", at, body.file && fileTag(body.file), body.text && say(body.text));
+  }
+}
+const fileTag = (name) => h("div", { className: "doc" }, icon("i-file"), name);
 
 /** The first message or file starts the chat with the student's details. */
 async function startChat(text) {
   if (!chatStart.reportValidity()) return null;
   const f = chatStart.elements;
-  const started = await api("POST", "/api/chats", { customer: f.customer.value, phone: f.phone.value, trusted: f.trusted.checked, text });
+  const started = await post("/api/chats", { customer: f.customer.value, phone: f.phone.value, trusted: f.trusted.checked, text });
   chatId = started.id;
-  for (const input of chatStart.querySelectorAll("input")) input.disabled = true;
-  $("#chat-start-help").textContent = "Press “New chat” to change this.";
-  chatStart.classList.add("started");
+  localStorage.setItem(chatKey, chatId);
+  lockStudent();
   return started;
 }
 
@@ -621,9 +686,9 @@ async function sendChat(body, shown) {
   chatBusy = true;
   chatError("");
   const id = chatId;
-  addMessage("student", say(shown));
+  addMessage("student", Date.now(), say(shown));
   try {
-    const { replies } = await api("POST", `/api/chats/${id}/messages`, body);
+    const { replies } = await post(`/api/chats/${id}/messages`, body);
     if (id === chatId) showReplies(replies, "button" in body);
     refresh();
   } catch (problem) { if (id === chatId) chatError(problem.message); }
@@ -635,14 +700,14 @@ async function sendFile(chosen, text) {
   const id = chatId;
   $("#chat-file").hidden = true;
   const status = h("p", { className: "soft", textContent: "Reading the file…" });
-  addMessage("student", h("div", { className: "doc" }, icon("i-file"), chosen.name), text && say(text), status);
+  addMessage("student", Date.now(), fileTag(chosen.name), text && say(text), status);
   try {
     const uploaded = await upload(chosen);
-    const { replies } = await api("POST", `/api/chats/${id}/messages`, { fileId: uploaded.id, text });
+    const { replies } = await post(`/api/chats/${id}/messages`, { fileId: uploaded.id, text });
     if (id === chatId) showReplies(replies);
   } catch (problem) {
     if (id !== chatId) return;
-    addMessage("shop", say(`${problem.message}. Please send another file.`));
+    addMessage("shop", Date.now(), say(`${problem.message}. Please send another file.`));
     $("#chat-file").hidden = false;
   } finally { status.remove(); }
 }
@@ -658,7 +723,7 @@ $("#chat-form").onsubmit = async (event) => {
       // With a file, its message goes along with it. Without one, the message comes first.
       const started = await startChat(chosen ? "" : text);
       if (!started) return;
-      if (!chosen) { addMessage("student", say(text)); showReplies(started.replies); }
+      if (!chosen) { addMessage("student", Date.now(), say(text)); showReplies(started.replies); }
     } catch (problem) { return chatError(problem.message); }
     finally { chatBusy = false; }
   } else if (!chosen) sendChat({ text }, text);
@@ -667,7 +732,8 @@ $("#chat-form").onsubmit = async (event) => {
   $("#chat-text").focus();
 };
 chatStart.onsubmit = (event) => { event.preventDefault(); $("#chat-text").focus(); };
-newChat();
+const lastChat = localStorage.getItem(chatKey);
+if (lastChat) openChat(lastChat); else newChat();
 
 // ---- Settings ----
 
@@ -685,7 +751,7 @@ function fillSettings() {
   if (!data) return;
   settingsError("");
   const s = data.settings, f = settingsForm.elements;
-  f.name.value = s.name;
+  for (const name of ["name", "phone", "hours", "address"]) f[name].value = s[name];
   f.bwPrice.value = s.bw_price / 100;
   f.colourPrice.value = s.colour_price / 100;
   f.trustedLimit.value = s.trusted_limit / 100;
@@ -738,7 +804,7 @@ settingsForm.onsubmit = async (event) => {
   const f = settingsForm.elements;
   try {
     await api("PUT", "/api/settings", {
-      name: f.name.value, bwPrice: Number(f.bwPrice.value), colourPrice: Number(f.colourPrice.value), trustedLimit: Number(f.trustedLimit.value),
+      name: f.name.value, phone: f.phone.value, hours: f.hours.value, address: f.address.value, bwPrice: Number(f.bwPrice.value), colourPrice: Number(f.colourPrice.value), trustedLimit: Number(f.trustedLimit.value),
       bwPrinter: f.bwPrinter.value, bwTwoSided: f.bwTwoSided.checked, colourPrinter: f.colourPrinter.value, colourTwoSided: f.colourTwoSided.checked,
     });
     if ($("#qr-file").files[0]) await api("PUT", "/api/qr", $("#qr-file").files[0]);
@@ -764,7 +830,7 @@ function route() {
     group?.scrollIntoView({ block: "nearest" });
     group?.querySelector("select, input")?.focus({ preventScroll: true });
   }
-  if (name === "messages") $("#chat-text").focus();
+  if (name === "messages") { toEnd(); $("#chat-text").focus(); } // a message may have come while it was hidden
   if (data) showNotice();
 }
 addEventListener("hashchange", route);
@@ -775,6 +841,7 @@ $("#search").oninput = () => data && draw();
 let first = true;
 (async function poll() {
   await refresh();
+  await updateChat();
   if (first && data) { first = false; route(); }
   setTimeout(poll, 2000);
 })();

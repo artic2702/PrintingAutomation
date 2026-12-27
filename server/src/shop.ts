@@ -7,6 +7,7 @@ import { formatPages, parsePages } from "./pages.ts";
 export type ShopRow = {
   id: number; name: string; bw_price: number; colour_price: number; trusted_limit: number;
   bw_printer: string; bw_two_sided: number; colour_printer: string; colour_two_sided: number; qr_type: string | null;
+  phone: string; hours: string; address: string;
 };
 export type FileRow = { id: string; shop_id: number; name: string; page_count: number; created_at: number; deleted_at: number | null; colour_found: string | null };
 export type OrderState = "waiting" | "printing" | "hold" | "ready" | "completed" | "cancelled";
@@ -15,15 +16,27 @@ export type OrderRow = {
   pages: string; colour_pages: string; copies: number; two_sided: number; trusted: number;
   bw_count: number; colour_count: number; bw_price: number; colour_price: number; total: number;
   state: OrderState; problem: string | null; created_at: number; paid_at: number | null; closed_at: number | null; pay_by: PayBy | null;
+  /** When the shop checked the prints. Before that, state 'ready' means only that they were printed. */
+  ready_at: number | null;
 };
 export type PayBy = "upi" | "counter";
 type JobRow = { id: number; shop_id: number; order_id: number; state: string };
 export type ChatRow = { id: string; file_id: string; customer: string; phone: string; trusted: number; state: string };
 export type WaitingChat = Omit<ChatRow, "file_id" | "state">;
+export type ChatMessage = { id: number; sender: "student" | "shop"; body: Record<string, unknown>; created_at: number };
 type Input = Record<string, unknown>;
+
+/** Finds the chat that made the order o. A file has one order at most. */
+const chatOfOrder = "(SELECT c.id FROM chats c WHERE c.file_id = o.file_id AND json_extract(c.state, '$.orderId') = o.id)";
 
 const day = 24 * 60 * 60 * 1000;
 const maxCopies = 99;
+
+function phoneNumber(input: Input): string {
+  const phone = text(input, "phone", "The phone number", 20);
+  if (phone && !/^\+?[\d ]{6,20}$/.test(phone)) throw new UserError("The phone number is not valid");
+  return phone;
+}
 
 function text(input: Input, name: string, label: string, max: number): string {
   const value = input[name] ?? "";
@@ -54,11 +67,12 @@ export class Shop {
     const name = text(input, "name", "The shop name", 80);
     if (!name) throw new UserError("Enter the shop name");
     this.db.prepare(`UPDATE shops SET name = ?, bw_price = ?, colour_price = ?, trusted_limit = ?,
-      bw_printer = ?, bw_two_sided = ?, colour_printer = ?, colour_two_sided = ? WHERE id = ?`).run(
+      bw_printer = ?, bw_two_sided = ?, colour_printer = ?, colour_two_sided = ?, phone = ?, hours = ?, address = ? WHERE id = ?`).run(
       name, rupees(input, "bwPrice", "The black-and-white price"), rupees(input, "colourPrice", "The colour price"),
       rupees(input, "trustedLimit", "The trusted limit"),
       text(input, "bwPrinter", "The printer name", 260), input.bwTwoSided === true ? 1 : 0,
-      text(input, "colourPrinter", "The printer name", 260), input.colourTwoSided === true ? 1 : 0, this.id);
+      text(input, "colourPrinter", "The printer name", 260), input.colourTwoSided === true ? 1 : 0,
+      phoneNumber(input), text(input, "hours", "The opening hours", 80).replace(/\s+/g, " "), text(input, "address", "The address", 160).replace(/\s+/g, " "), this.id);
   }
 
   setQrType(type: string) {
@@ -91,10 +105,8 @@ export class Shop {
 
   contact(input: Input): { customer: string; phone: string } {
     const customer = text(input, "customer", "The name", 80);
-    const phone = text(input, "phone", "The phone number", 20);
     if (!customer) throw new UserError("Enter the student's name");
-    if (phone && !/^\+?[\d ]{6,20}$/.test(phone)) throw new UserError("The phone number is not valid");
-    return { customer, phone };
+    return { customer, phone: phoneNumber(input) };
   }
 
   /** Checks the choices and works out the price, without saving anything. */
@@ -157,7 +169,7 @@ export class Shop {
 
   /** Must run inside a transaction. */
   private queuePrint(orderId: number, now: number) {
-    this.db.prepare("UPDATE orders SET state = 'printing', problem = NULL WHERE id = ?").run(orderId);
+    this.db.prepare("UPDATE orders SET state = 'printing', problem = NULL, ready_at = NULL WHERE id = ?").run(orderId);
     this.db.prepare("INSERT INTO print_jobs (shop_id, order_id, state, created_at) VALUES (?, ?, 'queued', ?)").run(this.id, orderId, now);
   }
 
@@ -173,11 +185,24 @@ export class Shop {
     });
   }
 
+  /** The shop has checked the prints. Works once for each print. tell gets the chat of the order, if there is one. */
+  markReady(id: number, tell: (order: OrderRow, chatId: string) => void, now = Date.now()) {
+    transaction(this.db, () => {
+      const order = this.order(id);
+      this.expect(order, "ready");
+      if (order.ready_at) throw new UserError("This order has already changed. Look at the list again", 409);
+      this.db.prepare("UPDATE orders SET ready_at = ? WHERE id = ?").run(now, id);
+      const chat = this.db.prepare(`SELECT ${chatOfOrder} AS id FROM orders o WHERE o.id = ?`).get(id) as { id: string | null };
+      if (chat.id) tell(this.order(id), chat.id);
+    });
+  }
+
   /** paid must be true when a trusted student pays at collection. */
   handOver(id: number, paid: boolean, now = Date.now()) {
     transaction(this.db, () => {
       const order = this.order(id);
       this.expect(order, "ready");
+      if (!order.ready_at) throw new UserError("Check the prints first, then press Ready", 409);
       if (!order.paid_at && !paid) throw new UserError("This order is not paid yet", 409);
       this.db.prepare("UPDATE orders SET state = 'completed', paid_at = COALESCE(paid_at, ?), closed_at = ? WHERE id = ?").run(now, now, id);
     });
@@ -246,7 +271,7 @@ export class Shop {
 
   overview(now = Date.now()) {
     const today = new Date(now).setHours(0, 0, 0, 0);
-    const orders = this.db.prepare(`SELECT o.*, f.name AS file_name, f.deleted_at AS file_deleted,
+    const orders = this.db.prepare(`SELECT o.*, f.name AS file_name, f.deleted_at AS file_deleted, ${chatOfOrder} AS chat_id,
         EXISTS (SELECT 1 FROM print_jobs j WHERE j.order_id = o.id AND j.state = 'sent') AS at_printer
       FROM orders o JOIN files f ON f.id = o.file_id
       WHERE o.shop_id = ? AND (o.state IN ('waiting','printing','hold','ready') OR (o.state = 'completed' AND o.closed_at >= ?))
@@ -272,6 +297,7 @@ export class Shop {
   }
 
   fileDeleted(id: string, now = Date.now()) {
+    this.db.prepare("DELETE FROM chat_messages WHERE chat_id IN (SELECT id FROM chats WHERE file_id = ?)").run(id);
     this.db.prepare("DELETE FROM chats WHERE file_id = ?").run(id);
     this.db.prepare("UPDATE files SET deleted_at = ?, name = 'deleted' WHERE id = ?").run(now, id);
   }
@@ -288,7 +314,17 @@ export class Shop {
   }
   /** Chats that never got a file. */
   deleteOldWaitingChats(now = Date.now()) {
+    this.db.prepare("DELETE FROM chat_messages WHERE chat_id IN (SELECT id FROM waiting_chats WHERE shop_id = ? AND created_at <= ?)").run(this.id, now - day);
     this.db.prepare("DELETE FROM waiting_chats WHERE shop_id = ? AND created_at <= ?").run(this.id, now - day);
+  }
+
+  saveMessage(chatId: string, sender: ChatMessage["sender"], body: object, now = Date.now()): number {
+    return Number(this.db.prepare("INSERT INTO chat_messages (chat_id, sender, body, created_at) VALUES (?, ?, ?, ?)").run(chatId, sender, JSON.stringify(body), now).lastInsertRowid);
+  }
+  /** The messages of a chat, the oldest first. */
+  messages(chatId: string, after = 0): ChatMessage[] {
+    const rows = this.db.prepare("SELECT id, sender, body, created_at FROM chat_messages WHERE chat_id = ? AND id > ? ORDER BY id").all(chatId, after);
+    return rows.map((row) => ({ ...row, body: JSON.parse(row.body as string) }) as ChatMessage);
   }
   saveChat(chat: ChatRow) {
     this.db.prepare(`INSERT INTO chats (id, shop_id, file_id, customer, phone, trusted, state) VALUES (?, ?, ?, ?, ?, ?, ?)

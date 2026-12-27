@@ -20,7 +20,9 @@ export type Pages = {
 };
 export type Reading =
   | { kind: "yes" | "no" | "cancel" | "nothing" }
-  | { kind: "ask"; question: string; missing?: keyof Known; count?: number }
+  | { kind: "ask"; question: string; missing?: keyof Known; count?: number;
+    /** There is a word that has nothing to do with pages, so this may be another kind of message. */
+    unknown?: boolean }
   /** mode: no pages were named. rest: only "the rest" was named. */
   | { kind: "change"; mode?: Mode; rest?: Mode; onlyColour?: boolean; pages?: Pages; copies?: number; twoSided?: boolean };
 
@@ -44,7 +46,7 @@ const colourWords = words("color colour colored coloured colors colours colur co
 const nearColour = ["color", "colour", "colored", "coloured"];
 
 /** True if one letter was added, dropped, changed, or swapped with its neighbour. */
-function oneTypo(a: string, b: string): boolean {
+export function oneTypo(a: string, b: string): boolean {
   if (Math.abs(a.length - b.length) > 1) return false;
   let i = 0;
   while (i < a.length && a[i] === b[i]) i++;
@@ -120,6 +122,7 @@ type List = {
 type Part = List | { type: "mode"; mode: Mode } | { type: "except" | "exceptAfter" };
 type Gap = 0 | 1 | 2; // nothing, "and" or a comma, a new line or a full stop
 
+class UnknownWords extends Error {}
 /** Stops reading and asks. */
 class Ask extends Error {
   readonly missing: keyof Known | undefined;
@@ -136,6 +139,7 @@ export function readMessage(text: string, pageCount: number, known: Known = {}, 
   try {
     return read(text, pageCount, known, new Set(leftOut));
   } catch (error) {
+    if (error instanceof UnknownWords) return { kind: "ask", question: error.message, unknown: true };
     if (error instanceof Ask) {
       return { kind: "ask", question: error.message, ...(error.missing && { missing: error.missing }), ...(error.count && { count: error.count }) };
     }
@@ -144,7 +148,7 @@ export function readMessage(text: string, pageCount: number, known: Known = {}, 
 }
 
 function read(text: string, pageCount: number, known: Known, leftOut: Set<number>): Reading {
-  if (text.length > maxLength) throw new Ask(`That message is too long for me.`);
+  if (text.length > maxLength) throw new UnknownWords(`That message is too long for me.`);
   const clean = text.normalize("NFKC").toLowerCase().replace(/['’`]/g, "").replace(/[‐-―−]/g, "-").replace(/[\p{Emoji_Modifier}\uFE0F]/gu, "");
   const tokens = split(clean).map(plainWord);
 
@@ -383,7 +387,7 @@ function read(text: string, pageCount: number, known: Known, leftOut: Set<number
   }
 
   if (unread.length) {
-    throw new Ask(`I did not understand "${unread.slice(0, 5).join(" ").slice(0, 40)}".`);
+    throw new UnknownWords(`I did not understand "${unread.slice(0, 5).join(" ").slice(0, 40)}".`);
   }
   const nothingElse = !parts.length && copies === undefined && twoSided === undefined && !only;
   if (cancel || (yes && no)) {
