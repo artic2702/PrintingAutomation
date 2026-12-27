@@ -2,13 +2,14 @@ package main
 
 import (
 	"fmt"
+	"strings"
 	"syscall"
 	"unsafe"
 )
 
-// onlyInstance stops a second copy on this computer from taking the same jobs.
-func onlyInstance() (release func(), err error) {
-	name, err := syscall.UTF16PtrFromString("PrintingAutomationAgent")
+// onlyInstance stops a second copy on this computer from taking the same server's jobs.
+func onlyInstance(url string) (release func(), err error) {
+	name, err := syscall.UTF16PtrFromString("PrintingAutomationAgent " + strings.ReplaceAll(url, `\`, "/"))
 	if err != nil {
 		return nil, err
 	}

@@ -1,13 +1,15 @@
 // Checks the whole system on this computer. Start everything with start.ps1
 // first, in test mode. It uses no paper, but it adds test orders.
-// Run: node server/e2e/e2e.ts FOLDER   (with notes.pdf of 12 pages, assignment.docx, photo.jpg)
+// Run: node server/e2e/e2e.ts FOLDER
+// The folder needs notes.pdf (12 pages), assignment.docx, photo.jpg, and "Lab record.pdf":
+// 10 pages with something grey on each, and red as well on pages 3, 7 and 8.
 import assert from "node:assert/strict";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
-const base = "http://localhost:8090";
+const base = process.env.E2E_URL ?? "http://localhost:8090";
 const samples = process.argv[2]!;
-const output = join(import.meta.dirname, "../../test-output");
+const output = process.env.E2E_OUTPUT ?? join(import.meta.dirname, "../../test-output");
 
 async function call(method: string, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<any> {
   const response = await fetch(base + path, { method, headers, body: Buffer.isBuffer(body) ? new Uint8Array(body) : body === undefined ? null : JSON.stringify(body) });
@@ -56,6 +58,38 @@ try {
     assert.equal((await find(order.id)).state, "completed");
     console.log(`ok  ${name}: uploaded, previewed, priced Rs ${rupees}, paid, printed to ${parts} file(s), completed (order ${order.id})`);
   }
+
+  // From a student's message to pages: each printed part must be all colour or all grey.
+  const chatOrder = async (text: string, steps: (string | RegExp)[], parts: [string, number, boolean][]) => {
+    const file = await upload("Lab record.pdf");
+    assert.equal(file.colourPages, "3,7-8");
+    const chat = await call("POST", "/api/chats", { fileId: file.id, customer: "Test chat", text });
+    let reply = chat.replies[0];
+    for (const step of steps) {
+      if (step instanceof RegExp) { assert.match(reply.text, step); continue; }
+      const button = reply.buttons.find((b: any) => b.title === step);
+      reply = (await call("POST", `/api/chats/${chat.id}/messages`, button ? { button: button.id } : { text: step })).replies[0];
+    }
+    const id = Number(/order #(\d+)/i.exec(reply.text)![1]);
+    assert.equal((await find(id)).state, "waiting");
+    assert.deepEqual(savedFiles(id), []);
+    await call("POST", `/api/orders/${id}/paid`, {});
+    await waitFor(id, "ready");
+    const saved = savedFiles(id).sort();
+    assert.equal(saved.length, parts.length);
+    for (const [i, path] of saved.entries()) {
+      const [name, pages, colour] = parts[i]!;
+      const seen = await upload("part.pdf", readFileSync(join(output, path)));
+      assert.deepEqual([seen.pageCount, seen.colourPages], [pages, colour ? (pages === 1 ? "1" : `1-${pages}`) : ""], `${name} of order ${id}`);
+    }
+    await call("POST", `/api/orders/${id}/handed-over`, {});
+    console.log(`ok  chat ${JSON.stringify(text)} ${steps.filter((s) => typeof s === "string").join(" > ")}: ${parts.map((p) => p[0]).join(", ")} (order ${id})`);
+  };
+  await chatOrder("3 and 7 to 8 colored and 1 to 2 non colored and 8 to 9 non colored", [/Not printed: pages 4-6 and 10/, /Total: Rs 36/, "Yes, correct", "Pay at counter"],
+    [["1-2 grey", 2, false], ["3 and 7-8 colour", 3, true], ["9 grey", 1, false]]);
+  await chatOrder("", [/All black and white: Rs 20\nAll colour: Rs 100/, "Customize", /Rs 44/, "Colour pages only", "Yes, correct", "UPI QR"],
+    [["1-2 grey", 2, false], ["3 colour", 1, true], ["4-6 grey", 3, false], ["7-8 colour", 2, true], ["9-10 grey", 2, false]]);
+  await chatOrder("all black and white", ["haan", "cash"], [["1-10 grey", 10, false]]);
 
   const trusted = await call("POST", "/api/orders", { fileId: (await upload("photo.jpg")).id, customer: "Test trusted", copies: 10, colourPages: "1", trusted: true });
   assert.equal(trusted.total, 10000);

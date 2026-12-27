@@ -75,7 +75,7 @@ func (a app) serve(args []string) error {
 	if err != nil {
 		return err
 	}
-	release, err := onlyInstance()
+	release, err := onlyInstance(*url)
 	if err != nil {
 		return err
 	}

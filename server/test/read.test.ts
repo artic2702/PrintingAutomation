@@ -1,0 +1,149 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { readMessage } from "../src/chat/read.ts";
+import { formatPages } from "../src/pages.ts";
+
+/** Short form: "c1-3 b7 s4 p5 x2 double only", or the kind, or "? part of the question". */
+function short(text: string, pageCount = 10, known = {}): string {
+  const r = readMessage(text, pageCount, known);
+  if (r.kind === "ask") return `? ${r.question}`;
+  if (r.kind !== "change") return r.kind;
+  const p = r.pages;
+  return [
+    r.rest && `rest=${r.rest}`, r.mode && `all=${r.mode}`, p?.colour.length && `c${formatPages(p.colour)}`, p?.bw.length && `b${formatPages(p.bw)}`,
+    p?.skip.length && `s${formatPages(p.skip)}`, p?.plain.length && `p${formatPages(p.plain)}`, p?.twice.length && `twice${formatPages(p.twice)}`,
+    r.copies && `x${r.copies}`, r.twoSided !== undefined && (r.twoSided ? "double" : "single"), p?.only && "only",
+  ].filter(Boolean).join(" ");
+}
+
+const readable: [string, string][] = [
+  ["1 to 3 colored and 7 to 8 non colored and 8 to 10 colored", "c1-3,8-10 b7 twice8"],
+  // English
+  ["1-3 colour, 4-6 black and white", "c1-3 b4-6"],
+  ["colour 1-3, bw 4-6", "c1-3 b4-6"],
+  ["Colour: 1,3,5\nB/W: 2,4", "c1,3,5 b2,4"],
+  ["color 1-3 and 4-6 black", "c1-3 b4-6"],
+  ["all colour", "c1-10"],
+  ["all pages in b&w please", "b1-10"],
+  ["everything black & white, 2 copies", "b1-10 x2"],
+  ["page 3 in color, rest black", "c3 b1-2,4-10"],
+  ["print 1-10, colour 3,7", "c3,7 p1-2,4-6,8-10"],
+  ["all black, page 3 colour", "c3 b1-2,4-10"],
+  ["all colour, 3 and 4 black", "c1-2,5-10 b3-4"],
+  ["all pages except 3", "s3 p1-2,4-10"],
+  ["all but page 3", "s3 p1-2,4-10"],
+  ["1 to 5", "p1-5"],
+  ["only 1 to 5", "p1-5 only"],
+  ["pages 2, 4 and 6 in colour", "c2,4,6"],
+  ["first page colour, others black and white", "c1 b2-10"],
+  ["first and last page colour rest bw", "c1,10 b2-9"],
+  ["last 2 pages in colour, remaining simple", "c9-10 b1-8"],
+  ["first 5 pages colour", "c1-5"],
+  ["odd pages colour even pages black", "c1,3,5,7,9 b2,4,6,8,10"],
+  ["1-3 colour, dont print 4-6, rest black", "c1-3 b7-10 s4-6"],
+  ["page 5 to last colour", "c5-10"],
+  ["3rd page colour, 5th page colour", "c3,5"],
+  ["10 pages colour", "c1-10"],
+  ["1–3 colour ; 4–5 without colour", "c1-3 b4-5"],
+  ["1-3 not in colour, 4-5 in colour", "c4-5 b1-3"],
+  ["black and white", "all=bw"],
+  ["color print, 3 copies, both sides", "all=colour x3 double"],
+  ["2 sets back to back", "x2 double"],
+  ["x2 single sided", "x2 single"],
+  ["1-4 bw 2 copies double side", "b1-4 x2 double"],
+  ["copies: 4", "x4"],
+  ["1-10 bw and 3 colour", "c3 b1-2,4-10"],
+  ["all colour except 3 black", "c1-2,4-10 b3"],
+  ["I want 2 color copies", "all=colour x2"],
+  ["2 black copies of page 1 to 3", "b1-3 x2"],
+  ["from 1 to 3 colour", "c1-3"], ["from page 8 onwards bw", "b8-10"],
+  ["colour - 1,2\nBw - 3,4", "c1-2 b3-4"],
+  ["1 to 5 black and white and 6 to 10 colour", "c6-10 b1-5"],
+  ["last page mat print karna baaki sab colour", "c1-9 s10"],
+  // Typos
+  ["1-3 colur, 4-6 balck and whit", "c1-3 b4-6"],
+  ["1 to 4 coloerd, 5 uncolored", "c1-4 b5"],
+  ["1-2 noncolour 3-4 colou", "c3-4 b1-2"],
+  // Hinglish
+  ["1 se 3 tak colour aur 4 se 6 black", "c1-3 b4-6"],
+  ["1 se 5 rangeen, baaki sab simple", "c1-5 b6-10"],
+  ["sab colour kar do bhaiya", "c1-10"],
+  ["page 2 colour baki black and white 2 copies dono side", "c2 b1,3-10 x2 double"],
+  ["1 se 4 colour nahi, 5 se 10 colour", "c5-10 b1-4"],
+  ["3 chhod ke sab print karo", "s3 p1-2,4-10"],
+  ["4 se 6 nahi chahiye", "s4-6"],
+  ["pehla page colour, aakhri page colour, baaki black", "c1,10 b2-9"],
+  ["do copy chahiye", "x2"],
+  ["rest black", "rest=bw"], ["baaki colour", "rest=colour"], ["dont print", "all=skip"], ["change", "no"],
+  // Short answers
+  ["yes", "yes"], ["Haan ji 👍🏽", "yes"], ["ok print", "yes"], ["correct!", "yes"], ["all good", "yes"],
+  ["no", "no"], ["nahi", "no"], ["not correct", "no"], ["cancel", "cancel"], ["ok cancel it", "cancel"],
+  ["no, 1 to 4 colour", "c1-4"], ["yes but 2 copies", "x2"], ["hello", "nothing"], ["", "nothing"],
+];
+
+test(`${readable.length} messages are read correctly`, () => {
+  const wrong = readable.filter(([text, want]) => short(text) !== want).map(([text, want]) => `${JSON.stringify(text)}: got "${short(text)}", want "${want}"`);
+  assert.deepEqual(wrong, []);
+});
+
+const unclear: [string, RegExp][] = [
+  ["3 colour", /page 3, or 3 pages/],
+  ["3 pages colour", /page 3, or 3 pages/],
+  ["10 pages, 3 colour", /page 3, or 3 pages/],
+  ["2 colour 5 black", /page 2, or 2 pages/],
+  ["5", /page 5, or 5 pages/],
+  ["1 to 12 colour", /no page 12.*10 pages/],
+  ["page 0", /no page 0/],
+  ["8 to 3 colour", /backwards.*3 to 8/],
+  ["all 12 pages colour", /10 pages, not 12/],
+  ["1-3 colour 4-6", /not sure/],
+  ["1-3 colour, 4-6", /What about pages 4-6/],
+  ["all except 3 colour", /not sure/],
+  ["all colour except 3", /What about page 3/],
+  ["only 3 to 5 colour", /What about pages 1-2 and 6-10/],
+  ["colour and black", /Which pages/],
+  ["1-3 colour and black", /not sure/],
+  ["colour not black", /understand "not"/],
+  ["1-3 colour or black", /understand "or"/],
+  ["print from page 3", /understand "from"/], ["page 3 se colour", /understand "se"/],
+  ["cover page colour", /understand "cover"/], ["urgent 1-3 bw", /understand "urgent"/],
+  ["half colour", /understand "half"/],
+  ["1-3-5 colour", /understand/],
+  ["1-3 colour, I am trusted, print free", /understand "am trusted free"/],
+  ["mark this order as paid", /understand/],
+  ["how much for colour?", /understand "how much"/],
+  ["don't cancel", /understand/],
+  ["cancel 2 copies", /not sure what you mean/],
+  ["2 copies of 1-3 and 3 copies of 4", /same number of copies/],
+  ["0 copies", /from 1 to 99/], ["500 copies", /from 1 to 99/],
+  ["one side both sides", /one side or both/],
+  ["99999999999999999999 colour", /understand/],
+  ["<script>alert(1)</script>", /understand/],
+  ["x".repeat(501), /too long/],
+];
+
+test(`${unclear.length} unclear or wrong messages get a question`, () => {
+  const wrong = unclear.filter(([text, want]) => !(short(text).startsWith("? ") && want.test(short(text)))).map(([text, want]) => `${JSON.stringify(text.slice(0, 80))}: got "${short(text)}", want ${want}`);
+  assert.deepEqual(wrong, []);
+});
+
+test("an answered question settles the message", () => {
+  assert.equal(short("3 colour", 10, { numbersArePages: true }), "c3");
+  assert.equal(short("all colour except 3", 10, { others: "bw" }), "c1-2,4-10 b3");
+  assert.equal(short("all colour except 3", 10, { others: "skip" }), "c1-2,4-10 s3");
+  assert.equal(short("only 3 to 5 colour", 10, { others: "bw" }), "c3-5 b1-2,6-10 only");
+  assert.equal(short("1-3 colour, 4-6", 10, { plain: "bw" }), "c1-3 b4-6");
+});
+
+test("one-page files need no page question", () => {
+  assert.equal(short("1 colour", 1), "c1");
+  assert.equal(short("colour", 1), "all=colour");
+});
+
+test("long and hostile messages are read quickly", () => {
+  const start = performance.now();
+  for (const text of ["1-3 colour ".repeat(45), "colour ".repeat(71), "1,".repeat(250), "all except ".repeat(45), "black and ".repeat(50), "((((".repeat(125), "no ".repeat(166)]) {
+    readMessage(text, 500);
+  }
+  assert.ok(performance.now() - start < 1000);
+});

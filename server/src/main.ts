@@ -8,8 +8,9 @@ import { detectKind } from "./filetypes.ts";
 import { readBody, send, sendError, sendJson } from "./http.ts";
 import { formatPages, parsePages } from "./pages.ts";
 import { Shop } from "./shop.ts";
+import { answer, startChat } from "./chat/chat.ts";
 
-const port = 8090;
+const port = Number(process.env.PORT ?? 8090);
 const dataDir = process.env.DATA_DIR ?? "/data";
 const converterUrl = process.env.CONVERTER_URL ?? "http://converter:8091";
 const agentToken = process.env.AGENT_TOKEN ?? "";
@@ -123,8 +124,9 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     const id = randomUUID(); // only the PDF is kept, never the original
     await writeFile(filePath(id), Buffer.from(await converted.arrayBuffer()));
     const pageCount = Number(converted.headers.get("x-pages"));
-    shop.addFile(id, name, pageCount);
-    return sendJson(res, 201, { id, name, pageCount });
+    const colour = converted.headers.get("x-colour-pages") ?? "unknown";
+    shop.addFile(id, name, pageCount, Date.now(), colour === "unknown" ? null : colour);
+    return sendJson(res, 201, { id, name, pageCount, colourPages: colour === "unknown" ? null : colour });
   }
   if ((match = /^GET \/api\/files\/([0-9a-f-]{36})\/pages\/(\d{1,4})$/.exec(route))) {
     const file = shop.file(match[1]!);
@@ -138,6 +140,10 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     return sendJson(res, 200, quote);
   }
   if (route === "POST /api/orders") return sendJson(res, 201, shop.createOrder(await readJson(req)));
+  if (route === "POST /api/chats") return sendJson(res, 201, startChat(shop, await readJson(req)));
+  if ((match = /^POST \/api\/chats\/([0-9a-f-]{36})\/messages$/.exec(route))) {
+    return sendJson(res, 200, answer(shop, match[1]!, await readJson(req)));
+  }
   if ((match = /^POST \/api\/orders\/(\d{1,15})\/(paid|handed-over|print-again|cancel)$/.exec(route))) {
     const id = Number(match[1]);
     const body = await readJson(req);

@@ -57,12 +57,30 @@ CREATE TABLE IF NOT EXISTS print_jobs (
   finished_at INTEGER
 ) STRICT;
 CREATE INDEX IF NOT EXISTS jobs_by_state ON print_jobs (shop_id, state);
+
+CREATE TABLE IF NOT EXISTS chats (
+  id TEXT PRIMARY KEY,
+  shop_id INTEGER NOT NULL REFERENCES shops(id),
+  file_id TEXT NOT NULL REFERENCES files(id),
+  customer TEXT NOT NULL,
+  phone TEXT NOT NULL,
+  trusted INTEGER NOT NULL,
+  state TEXT NOT NULL
+) STRICT;
 `;
+
+/** Adds a column that older databases do not have yet. */
+function addColumn(db: DatabaseSync, table: string, column: string, type: string) {
+  const exists = (db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).some((c) => c.name === column);
+  if (!exists) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
+}
 
 export function openDatabase(path: string): DatabaseSync {
   const db = new DatabaseSync(path);
   db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
   db.exec(schema);
+  addColumn(db, "files", "colour_found", "TEXT"); // pages that seem to have colour; null if not checked
+  addColumn(db, "orders", "pay_by", "TEXT"); // what the student said: 'upi' or 'counter'
   db.exec("INSERT OR IGNORE INTO shops (id, name) VALUES (1, 'My print shop')");
   return db;
 }

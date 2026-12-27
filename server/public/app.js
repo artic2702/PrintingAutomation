@@ -94,7 +94,7 @@ function card(o) {
     o.phone && h("p", { className: "detail", textContent: o.phone }),
     h("p", { className: "detail", textContent: o.file_deleted ? "File deleted" : o.file_name }),
     h("p", { className: "detail", textContent: `Pages ${o.pages}${o.colour_pages ? `, colour ${o.colour_pages}` : ", black and white"}, ${o.copies} ${o.copies === 1 ? "copy" : "copies"}, ${o.two_sided ? "both sides" : "one side"}` }),
-    h("p", { className: "detail", textContent: o.paid_at ? "Paid" : "Not paid" }),
+    h("p", { className: "detail", textContent: o.paid_at ? "Paid" : `Not paid${o.pay_by ? `, wants to pay ${o.pay_by === "upi" ? "by UPI" : "at the counter"}` : ""}` }),
     o.state === "hold" && h("p", { className: "problem", textContent: `On hold: ${o.problem}` }),
     buttons.some(Boolean) && h("div", { className: "actions" }, ...buttons));
 }
@@ -213,6 +213,81 @@ orderForm.onsubmit = async (event) => {
     orderForm.querySelector(".error").textContent = error.message;
     $("#save-order").disabled = false;
   }
+};
+
+// ---- Try a student message ----
+const chatStart = $("#chat-start");
+const chatLog = $("#chat-log");
+let chatId = null;
+let chatBusy = false;
+
+function openChat() {
+  chatStart.reset();
+  chatId = null;
+  chatLog.replaceChildren();
+  chatStart.hidden = false;
+  $("#chat").hidden = true;
+  for (const error of $("#chat-dialog").querySelectorAll(".error")) error.textContent = "";
+}
+$("#try-chat").onclick = () => { openChat(); $("#chat-dialog").showModal(); };
+$("#chat-again").onclick = openChat;
+
+function addMessage(who, text, ...more) {
+  chatLog.append(h("div", { className: `message ${who}` }, h("p", { textContent: text }), ...more));
+  chatLog.scrollTop = chatLog.scrollHeight;
+}
+
+function showReplies(replies) {
+  for (const reply of replies) {
+    const qr = reply.showQr && h("img", { src: `/api/qr?${Date.now()}`, alt: "UPI QR code of the shop", onload: () => { chatLog.scrollTop = chatLog.scrollHeight; } });
+    // Old buttons stay, as they do on WhatsApp. The server ignores them safely.
+    const buttons = reply.buttons.length && h("div", { className: "choices" }, ...reply.buttons.map((b) =>
+      h("button", { type: "button", textContent: b.title, onclick: () => sendChat({ button: b.id }, b.title) })));
+    addMessage("shop", reply.text, qr || null, buttons || null);
+  }
+}
+
+async function sendChat(body, shown) {
+  if (chatBusy) return;
+  chatBusy = true;
+  const error = $("#chat .error"), id = chatId;
+  error.textContent = "";
+  addMessage("student", shown);
+  try {
+    const { replies } = await api("POST", `/api/chats/${id}/messages`, body);
+    if (id === chatId) showReplies(replies);
+    refresh();
+  } catch (problem) { error.textContent = problem.message; }
+  finally { chatBusy = false; }
+}
+
+chatStart.onsubmit = async (event) => {
+  event.preventDefault();
+  const f = chatStart.elements, chosen = f.file.files[0], text = f.text.value.trim();
+  const button = chatStart.querySelector("button.main"), error = chatStart.querySelector(".error");
+  error.textContent = "";
+  button.disabled = true;
+  button.textContent = "Reading the file…";
+  try {
+    const uploaded = await api("POST", "/api/files", chosen, { "x-file-name": encodeURIComponent(chosen.name), "content-type": "application/octet-stream" });
+    const { id, replies } = await api("POST", "/api/chats", { fileId: uploaded.id, customer: f.customer.value, phone: f.phone.value, trusted: f.trusted.checked, text });
+    chatId = id;
+    chatStart.hidden = true;
+    $("#chat").hidden = false;
+    addMessage("student", `📄 ${uploaded.name}${text ? `\n${text}` : ""}`);
+    showReplies(replies);
+    $("#chat-text").focus();
+  } catch (problem) { error.textContent = problem.message; }
+  button.disabled = false;
+  button.textContent = "Send file";
+};
+
+$("#chat-form").onsubmit = (event) => {
+  event.preventDefault();
+  const text = $("#chat-text").value.trim();
+  if (!text || chatBusy) return;
+  $("#chat-text").value = "";
+  sendChat({ text }, text);
 };
 
 // ---- Settings ----

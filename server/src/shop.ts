@@ -8,15 +8,17 @@ export type ShopRow = {
   id: number; name: string; bw_price: number; colour_price: number; trusted_limit: number;
   bw_printer: string; bw_two_sided: number; colour_printer: string; colour_two_sided: number; qr_type: string | null;
 };
-export type FileRow = { id: string; shop_id: number; name: string; page_count: number; created_at: number; deleted_at: number | null };
+export type FileRow = { id: string; shop_id: number; name: string; page_count: number; created_at: number; deleted_at: number | null; colour_found: string | null };
 export type OrderState = "waiting" | "printing" | "hold" | "ready" | "completed" | "cancelled";
 export type OrderRow = {
   id: number; shop_id: number; file_id: string; customer: string; phone: string;
   pages: string; colour_pages: string; copies: number; two_sided: number; trusted: number;
   bw_count: number; colour_count: number; bw_price: number; colour_price: number; total: number;
-  state: OrderState; problem: string | null; created_at: number; paid_at: number | null; closed_at: number | null;
+  state: OrderState; problem: string | null; created_at: number; paid_at: number | null; closed_at: number | null; pay_by: PayBy | null;
 };
+export type PayBy = "upi" | "counter";
 type JobRow = { id: number; shop_id: number; order_id: number; state: string };
+export type ChatRow = { id: string; file_id: string; customer: string; phone: string; trusted: number; state: string };
 type Input = Record<string, unknown>;
 
 const day = 24 * 60 * 60 * 1000;
@@ -62,9 +64,9 @@ export class Shop {
     this.db.prepare("UPDATE shops SET qr_type = ? WHERE id = ?").run(type, this.id);
   }
 
-  addFile(id: string, name: string, pageCount: number, now = Date.now()) {
-    this.db.prepare("INSERT INTO files (id, shop_id, name, page_count, created_at) VALUES (?, ?, ?, ?, ?)")
-      .run(id, this.id, name, pageCount, now);
+  addFile(id: string, name: string, pageCount: number, now = Date.now(), colourFound: string | null = null) {
+    this.db.prepare("INSERT INTO files (id, shop_id, name, page_count, created_at, colour_found) VALUES (?, ?, ?, ?, ?, ?)")
+      .run(id, this.id, name, pageCount, now, colourFound);
   }
 
   file(id: string): FileRow {
@@ -78,6 +80,20 @@ export class Shop {
     const order = this.db.prepare("SELECT * FROM orders WHERE id = ? AND shop_id = ?").get(id, this.id) as OrderRow | undefined;
     if (!order) throw new UserError("The order was not found", 404);
     return order;
+  }
+
+  /** With any colour page, the whole order goes to the colour printer. */
+  canPrintTwoSided(withColour: boolean): boolean {
+    const shop = this.settings();
+    return !!(withColour ? shop.colour_two_sided : shop.bw_two_sided);
+  }
+
+  contact(input: Input): { customer: string; phone: string } {
+    const customer = text(input, "customer", "The name", 80);
+    const phone = text(input, "phone", "The phone number", 20);
+    if (!customer) throw new UserError("Enter the student's name");
+    if (phone && !/^\+?[\d ]{6,20}$/.test(phone)) throw new UserError("The phone number is not valid");
+    return { customer, phone };
   }
 
   /** Checks the choices and works out the price, without saving anything. */
@@ -94,7 +110,7 @@ export class Shop {
       throw new UserError(`Copies must be from 1 to ${maxCopies}`);
     }
     const twoSided = input.twoSided === true;
-    if (twoSided && pages.length > 1 && !(colour.length ? shop.colour_two_sided : shop.bw_two_sided)) {
+    if (twoSided && pages.length > 1 && !this.canPrintTwoSided(colour.length > 0)) {
       throw new UserError(`The ${colour.length ? "colour" : "black-and-white"} printer is not set up for two-sided printing`);
     }
     const bwCount = (pages.length - colour.length) * copies;
@@ -108,13 +124,11 @@ export class Shop {
     };
   }
 
-  createOrder(input: Input, now = Date.now()): OrderRow {
+  /** With askPayment, nothing prints before choosePayment, also for a trusted student. */
+  createOrder(input: Input, now = Date.now(), askPayment = false): OrderRow {
     return transaction(this.db, () => {
       const q = this.quote(input);
-      const customer = text(input, "customer", "The name", 80);
-      const phone = text(input, "phone", "The phone number", 20);
-      if (!customer) throw new UserError("Enter the student's name");
-      if (phone && !/^\+?[\d ]{6,20}$/.test(phone)) throw new UserError("The phone number is not valid");
+      const { customer, phone } = this.contact(input);
       if (this.db.prepare("SELECT 1 FROM orders WHERE file_id = ?").get(q.file.id)) {
         throw new UserError("This file already has an order. Upload it again for a new one", 409);
       }
@@ -124,7 +138,18 @@ export class Shop {
         this.id, q.file.id, customer, phone, q.pages, q.colourPages, q.copies, q.twoSided ? 1 : 0, q.trusted ? 1 : 0,
         q.bwCount, q.colourCount, q.bwPrice, q.colourPrice, q.total, now);
       const id = Number(lastInsertRowid);
-      if (q.printsNow) this.queuePrint(id, now);
+      if (q.printsNow && !askPayment) this.queuePrint(id, now);
+      return this.order(id);
+    });
+  }
+
+  /** The student says how they will pay. This never marks the order as paid. */
+  choosePayment(id: number, payBy: PayBy, now = Date.now()): OrderRow {
+    return transaction(this.db, () => {
+      const order = this.order(id);
+      this.db.prepare("UPDATE orders SET pay_by = ? WHERE id = ?").run(payBy, id);
+      const printsNow = order.state === "waiting" && !!order.trusted && payBy === "counter" && order.total <= this.settings().trusted_limit;
+      if (printsNow) this.queuePrint(id, now);
       return this.order(id);
     });
   }
@@ -246,6 +271,19 @@ export class Shop {
   }
 
   fileDeleted(id: string, now = Date.now()) {
+    this.db.prepare("DELETE FROM chats WHERE file_id = ?").run(id);
     this.db.prepare("UPDATE files SET deleted_at = ?, name = 'deleted' WHERE id = ?").run(now, id);
+  }
+
+  saveChat(chat: ChatRow) {
+    this.db.prepare(`INSERT INTO chats (id, shop_id, file_id, customer, phone, trusted, state) VALUES (?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT (id) DO UPDATE SET state = excluded.state`)
+      .run(chat.id, this.id, chat.file_id, chat.customer, chat.phone, chat.trusted, chat.state);
+  }
+
+  chat(id: string): ChatRow {
+    const chat = this.db.prepare("SELECT * FROM chats WHERE id = ? AND shop_id = ?").get(id, this.id) as ChatRow | undefined;
+    if (!chat) throw new UserError("This chat is over. Send the file again", 404);
+    return chat;
   }
 }

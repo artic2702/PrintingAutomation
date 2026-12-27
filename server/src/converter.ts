@@ -1,7 +1,7 @@
 // Turns uploaded files into PDFs. Runs in its own container without internet,
 // because the files come from strangers.
 import { spawn } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -51,7 +51,46 @@ const noMacros = `<?xml version="1.0" encoding="UTF-8"?>
 <item oor:path="/org.openoffice.Office.Common/Security/Scripting"><prop oor:name="MacroSecurityLevel" oor:op="fuse"><value>3</value></prop></item>
 </oor:items>`;
 
-export function convert(kind: Kind, data: Buffer): Promise<{ pdf: Buffer; pages: number }> {
+/** True if a small picture (binary PPM) of a page has real colour in it. */
+export function hasColour(ppm: Buffer): boolean {
+  const header = /^P6\s+(\d+)\s+(\d+)\s+255\s/.exec(ppm.toString("latin1", 0, 40));
+  if (!header) throw new Error("not a PPM picture");
+  let coloured = 0;
+  const enough = Math.max(20, Number(header[1]) * Number(header[2]) * 0.0002);
+  for (let i = header[0].length; i + 2 < ppm.length; i += 3) {
+    const r = ppm[i]!, g = ppm[i + 1]!, b = ppm[i + 2]!;
+    // Scans of grey pages have a slight tint and some noise. Real colour is stronger.
+    if (Math.max(r, g, b) - Math.min(r, g, b) > 48 && ++coloured >= enough) return true;
+  }
+  return false;
+}
+
+/** Finds the pages with colour, or null if that takes too long. It is only a suggestion. */
+export function findColour(pdf: string, pages: number, dir: string, seconds = 40): Promise<number[] | null> {
+  const end = Date.now() + seconds * 1000;
+  const look = async () => {
+    const found: number[] = [];
+    for (let first = 1; first <= pages; first += 25) { // in small groups, to use little space
+      const left = (end - Date.now()) / 1000;
+      if (left <= 0) return null;
+      const shots = await mkdtemp(join(dir, "look-"));
+      const { code } = await run("pdftoppm", ["-scale-to", "500", "-f", `${first}`, "-l", `${Math.min(first + 24, pages)}`, pdf, join(shots, "p")], left);
+      if (code !== 0) return null;
+      for (const name of await readdir(shots)) {
+        const page = Number(/^p-(\d+)\.ppm$/.exec(name)?.[1]);
+        if (hasColour(await readFile(join(shots, name)))) found.push(page);
+      }
+      await rm(shots, { recursive: true, force: true });
+    }
+    return found.sort((a, b) => a - b);
+  };
+  return look().catch((error) => {
+    console.error("colour not checked:", error instanceof Error ? error.message : error);
+    return null;
+  });
+}
+
+export function convert(kind: Kind, data: Buffer): Promise<{ pdf: Buffer; pages: number; colour: number[] | null }> {
   return inTempDir(async (dir) => {
     const input = join(dir, `input.${kind}`);
     const output = join(dir, "output.pdf");
@@ -84,7 +123,7 @@ export function convert(kind: Kind, data: Buffer): Promise<{ pdf: Buffer; pages:
     const pages = Number((await must("qpdf", ["--show-npages", output], 30, damaged)).trim());
     if (!(pages >= 1)) throw new UserError(damaged, 422);
     if (pages > maxPages) throw new UserError(`This file has ${pages} pages. The limit is ${maxPages}`, 422);
-    return { pdf: await readFile(output), pages };
+    return { pdf: await readFile(output), pages, colour: await findColour(output, pages, dir) };
   });
 }
 
@@ -145,8 +184,8 @@ if (import.meta.main) {
       const body = await readBody(req, maxBody);
       const value = url.searchParams.get("value") ?? "";
       if (url.pathname === "/convert") {
-        const { pdf, pages } = await limited(() => convert(value as Kind, body));
-        return send(res, 200, "application/pdf", pdf, { "x-pages": `${pages}` });
+        const { pdf, pages, colour } = await limited(() => convert(value as Kind, body));
+        return send(res, 200, "application/pdf", pdf, { "x-pages": `${pages}`, "x-colour-pages": colour ? formatPages(colour) : "unknown" });
       }
       if (url.pathname === "/page") return send(res, 200, "image/png", await limited(() => pageImage(body, Number(value))));
       if (url.pathname === "/grey") return send(res, 200, "application/pdf", await limited(() => makeGrey(body, value)));

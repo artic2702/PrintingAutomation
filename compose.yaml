@@ -3,13 +3,14 @@ name: printingautomation
 services:
   server:
     build: { context: ./server, target: runtime }
-    image: printingautomation-server
+    image: ${COMPOSE_PROJECT_NAME}-server
     init: true
     restart: unless-stopped
     ports:
-      - "127.0.0.1:8090:8090" # this computer only
+      - "127.0.0.1:${PORT:-8090}:${PORT:-8090}" # this computer only
     environment:
       AGENT_TOKEN: ${AGENT_TOKEN:?run start.ps1, which creates .env}
+      PORT: ${PORT:-8090}
       TZ: Asia/Kolkata
     volumes:
       - data:/data
@@ -17,7 +18,7 @@ services:
     depends_on:
       converter: { condition: service_healthy }
     healthcheck:
-      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8090/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:'+process.env.PORT+'/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
       interval: 5s
       timeout: 3s
       retries: 12
@@ -28,7 +29,7 @@ services:
 
   # Opens files from students, so it gets no internet, no database and no token.
   converter:
-    image: printingautomation-server
+    image: ${COMPOSE_PROJECT_NAME}-server
     build: { context: ./server, target: runtime }
     command: ["node", "src/converter.ts"]
     init: true

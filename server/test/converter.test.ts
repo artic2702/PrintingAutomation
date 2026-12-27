@@ -5,7 +5,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { convert, makeGrey, pageImage } from "../src/converter.ts";
+import { convert, findColour, makeGrey, pageImage } from "../src/converter.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "test-"));
 const run = (program: string, ...args: string[]) => execFileSync(program, args, { stdio: ["ignore", "pipe", "pipe"] }).toString();
@@ -59,4 +59,21 @@ test("locked and damaged files are refused", async () => {
   await assert.rejects(convert("pdf", readFileSync(join(dir, "locked.pdf"))), /locked/);
   await assert.rejects(convert("pdf", Buffer.from("%PDF-1.4 rubbish")), /damaged/);
   await assert.rejects(convert("jpg", Buffer.from([0xff, 0xd8, 0xff, 0])), /photo/);
+});
+
+test("finds real colour, but not in grey pages or grey scans", async () => {
+  const page = (name: string, ...args: string[]) => { run("convert", "-size", "1240x1754", ...args, "-units", "PixelsPerInch", "-density", "150", join(dir, name)); return join(dir, name); };
+  const files = [
+    page("grey.png", "xc:white", "-fill", "gray(40%)", "-draw", "rectangle 100,100 900,700"),
+    page("scan.jpg", "xc:rgb(238,234,222)", "-fill", "rgb(60,58,62)", "-draw", "rectangle 100,100 900,300", "-attenuate", "0.3", "+noise", "Gaussian", "-quality", "60"),
+    page("small.png", "xc:white", "-fill", "blue", "-pointsize", "40", "-draw", "text 100,200 'A short line in blue'"),
+    page("photo.jpg", "gradient:red-blue"),
+    page("blank.png", "xc:white"),
+  ];
+  const pdf = join(dir, "mixed.pdf");
+  run("img2pdf", "-o", pdf, ...files);
+  const { colour, pages } = await convert("pdf", readFileSync(pdf));
+  assert.equal(pages, 5);
+  assert.deepEqual(colour, [3, 4]);
+  assert.equal(await findColour(pdf, 5, dir, 0), null); // out of time: no suggestion, no failure
 });
