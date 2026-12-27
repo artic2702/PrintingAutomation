@@ -1,0 +1,80 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+// Exit codes from https://www.sumatrapdfreader.org/docs/Printing
+// Version 3.6.1 returns only 1, whatever went wrong.
+var sumatraErrors = map[int]string{
+	1: "the file, the printer or its driver has a problem",
+	2: "it could not open the file",
+	3: "the document does not allow printing",
+	4: "the printer does not exist",
+	5: "the printer driver or device failed",
+	6: "printing is disabled by a policy on this computer",
+}
+
+// sumatraArgs builds the argument list. outputFile is empty for normal printing.
+func sumatraArgs(j job, pdf, outputFile string) []string {
+	colour, sides := "monochrome", "simplex"
+	if j.colour {
+		colour = "color"
+	}
+	if j.duplex {
+		sides = "duplexlong"
+	}
+	settings := []string{
+		formatPages(j.pages), colour, sides, fmt.Sprintf("%dx", j.copies), "collate",
+		"ignore-pdf-print-settings", // the PDF must not change copies or sides
+	}
+	if outputFile != "" {
+		settings = append(settings, "output="+outputFile)
+	}
+	return []string{"-print-to", j.printer.Name, "-print-settings", strings.Join(settings, ","), "-silent", pdf}
+}
+
+// outputPath names the file for one job when printing to files.
+func outputPath(dir string, number int) (string, error) {
+	if dir == "" {
+		return "", nil
+	}
+	if strings.Contains(dir, ",") {
+		return "", fmt.Errorf("the output folder must not contain a comma")
+	}
+	return filepath.Join(dir, fmt.Sprintf("job-%03d.pdf", number)), nil
+}
+
+func runSumatra(path string, args []string) error {
+	err := exec.Command(path, args...).Run()
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		reason, known := sumatraErrors[exit.ExitCode()]
+		if !known {
+			reason = "unknown reason"
+		}
+		return fmt.Errorf("SumatraPDF failed with code %d: %s", exit.ExitCode(), reason)
+	}
+	return err
+}
+
+// waitForFile waits until Windows has finished writing a printed file.
+// SumatraPDF exits as soon as Windows accepts the job, which is earlier.
+func waitForFile(path string, wantPages int) error {
+	deadline := time.Now().Add(time.Minute)
+	for {
+		pages, err := countPages(path)
+		if err == nil && pages == wantPages {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("the printed file %s was not finished: %d of %d page(s), %v", path, pages, wantPages, err)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+}
