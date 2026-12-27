@@ -89,12 +89,12 @@ try {
     console.log(`ok  chat ${JSON.stringify(text)} ${steps.filter((s) => typeof s === "string").join(" > ")}: ${parts.map((p) => p[0]).join(", ")} (order ${id})`);
   };
   const pay = ["1 copy", "Yes, correct"];
-  await chatOrder("print me the pdf coloured 20 pages", [/has 10 pages\.\nPages 3 and 7-8 have colour\.\nAll black and white: ₹20\nAll colour: ₹100/, "Customize", "Leave out pages", "type:4-6, 10",
-    /I will print pages 1-3 and 7-9/, "Customize", "Choose colour pages", "Page 3: black", "Page 7: black", "Page 8: black", "Done", ...pay, "Pay at counter"],
+  await chatOrder("print me the pdf coloured 20 pages", [/has 10 pages\.\nPages 3 and 7-8 have colour\.\nAll black and white: ₹20\nAll colour: ₹100/, "Customize",
+    "type:print me the pdf coloured 20 pages", /only 10 pages, not 20/, "type:3 and 7 to 8 colour, dont print 4-6 and 10", /What about pages 1-2 and 9/, "Black and white", ...pay, "Pay at counter"],
     [["1-2 grey", 2, false], ["3 and 7-8 colour", 3, true], ["9 grey", 1, false]]);
-  await chatOrder("", ["Customize", "Colour pages in colour", "1 copy", /Total: ₹44/, "Yes, correct", "UPI QR"],
+  await chatOrder("", ["Customize", "Colour pages only", "1 copy", /Total: ₹44/, "Yes, correct", "UPI QR"],
     [["1-2 grey", 2, false], ["3 colour", 1, true], ["4-6 grey", 3, false], ["7-8 colour", 2, true], ["9-10 grey", 2, false]]);
-  await chatOrder("", ["Customize", "Front page in colour", "1 copy", /Colour: page 1\nBlack and white: pages 2-10\n[^]*Total: ₹28/, "Yes, correct", "UPI QR"],
+  await chatOrder("", ["Customize", "type:print me all the pages and front page should be coloured", /Colour: page 1\nBlack and white: pages 2-10/, "1 copy", /Total: ₹28/, "Yes, correct", "UPI QR"],
     [["1 colour", 1, true], ["2-10 grey", 9, false]], "Colour cover.pdf", "1,3,7-8");
   await chatOrder("", ["All black and white", "type:all colour", /Please tap/, ...pay, "type:cash", /How will you pay ₹20/, "Pay at counter"], [["1-10 grey", 10, false]]);
 

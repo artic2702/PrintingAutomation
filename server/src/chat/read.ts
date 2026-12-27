@@ -1,15 +1,31 @@
-// Reads the page numbers a student types, such as "1-3, 7" or "1 to 3 and page 7
-// colour". Plain rules, no outside service. Every word must be understood: if one
-// is not, or if the text can mean two things, nothing is read.
+// Reads a student's message, such as "1 to 3 colour, rest black, 2 copies".
+// Plain rules, no outside service. Every word must be understood: if one is
+// not, or if a message can mean two things, the answer is a question. A single
+// number is a page ("3 colour"), but "3 pages" can be a count, so that is asked.
 import { formatPages } from "../pages.ts";
 
-type Mode = "colour" | "bw" | "skip";
+export type Mode = "colour" | "bw" | "skip";
+/** Answers to an earlier question, used when the same message is read again. */
+export type Known = { count?: "page" | "pages"; plain?: Mode; others?: Mode };
 export type Pages = {
   colour: number[]; bw: number[]; skip: number[];
-  /** Named without saying colour, black and white or skip. */
+  /** Named without saying colour or black and white. */
   plain: number[];
+  /** Listed as both colour and black and white. */
+  twice: number[];
+  /** "Only" these: earlier choices do not count any more. */
+  only: boolean;
+  /** Only pages such as "front page" were named, so the other pages may just be forgotten. */
+  alone: boolean;
 };
+export type Reading =
+  | { kind: "yes" | "no" | "cancel" | "nothing" }
+  | { kind: "ask"; question: string; missing?: keyof Known; count?: number }
+  /** mode: no pages were named. rest: only "the rest" was named. */
+  | { kind: "change"; mode?: Mode; rest?: Mode; onlyColour?: boolean; pages?: Pages; copies?: number; twoSided?: boolean };
+
 const maxLength = 500;
+const maxCopies = 99;
 
 /** "pages 1-3 and 8-10" */
 export function namePages(pages: number[]): string {
@@ -45,7 +61,7 @@ function plainWord(word: string): string {
   return inner && isColour(inner) ? "UNCOLOURED" : word;
 }
 
-type Name = Mode | "all" | "rest" | "except" | "exceptAfter" | "and" | "break" | "fill";
+type Name = Mode | "yes" | "no" | "cancel" | "all" | "rest" | "except" | "exceptAfter" | "only" | "double" | "single" | "and" | "break" | "fill";
 const phrases = new Map<string, { tokens: string[]; name: Name }[]>();
 function define(name: Name, list: string) {
   for (const phrase of list.split("|")) {
@@ -64,17 +80,25 @@ for (const black of ["black", "blak", "balck", "blck"]) for (const white of ["wh
   define("bw", ["and", "&", "n", "/", "-", "aur", ""].map((and) => `${black} ${and} ${white}`).join("|"));
 }
 define("skip", "dont print|do not print|not print|no print|not printed|not to print|print nahi|print nhi|print mat|mat print|nahi print|dont want|do not want|not needed|not required|nahi chahiye|nhi chahiye|nahin chahiye|nahi chaiye|nhi chaiye|nahi|nahin|nhi|mat|skip|remove|leave out|hata do|hatao|hata dena");
+define("yes", "yes|y|ya|yaa|yeah|yep|yup|yes please|ok|okay|okk|oky|k|haan|han|haa|ha|hn|ji|ji haan|haan ji|correct|right|sahi|sahi hai|theek|thik|theek hai|thik hai|confirm|confirmed|done|fine|perfect|sure|go ahead|all good|all correct|all ok|all right|looks good|👍|✅|👌");
+define("no", "change|change it|change karo|change this|edit|nope|not ok|not okay|not correct|not right|wrong|incorrect|galat|👎|❌");
+define("cancel", "cancel|cancel it|cancel karo|cancel kar do|stop|rehne do|rahne do");
 define("all", "all|all the|all of the|all of them|sab|sabhi|saare|sare|sara|saara|full|pura|poora|puri|poori|pure|everything|whole|entire|complete|every");
 define("rest", "rest|everything else|all else|the rest|rest of the|rest all|rest of all|baaki|baki|baaki sab|baki sab|baaki ke|baaki sare|baki sare|baaki saare|other|others|the others|remaining|all other|all others|all the other|all the rest|bache hue|bacha hua");
 define("except", "without|except|except for|excluding|exclude|apart from|other than|but not|leaving|minus");
 define("exceptAfter", "chhod ke|chod ke|chhodke|chodke|chhod kar|chod kar|chhodkar|chodkar|ko chhod ke|ko chod ke|ko chhodkar|ko chodkar|ko chhod kar|ko chod kar|ke alava|ke alawa|ke siva");
+define("only", "only|sirf|bas|just|keval");
+define("double", "both side|both sides|both the sides|both sided|double side|double sides|double sided|doubleside|doublesided|two side|two sides|two sided|2 side|2 sides|2 sided|dono side|dono sides|dono taraf|dono tarf|do side|do taraf|back to back|back 2 back|back - to - back|b2b|b 2 b|front back|front and back|front & back|front n back|front / back|duplex|back side also");
+define("single", "single side|single sides|single sided|singleside|singlesided|one side|one sided|1 side|1 sided|ek side|ek taraf|one side only|not both sides|not double sided|no double side|no duplex");
 define("and", ",|and|&|aur|or bhi|plus|+|then|phir|also|n|but|lekin|with");
 define("break", "\n|;|.|।|।|!|?");
-define("fill", "only|sirf|bas|just|keval|yes|ok|okay|haan|haan ji|ji|sahi|theek hai|please|pls|plz|plzz|plse|kindly|print|printing|prints|printout|printouts|print out|xerox|karo|kar|kardo|kar do|kr do|krdo|kar dena|kr dena|kardena|karna|krna|karwana|karwa do|karwa dena|karke|karein|dena|dedo|de do|nikal do|nikaal do|nikalna|hai|h|hain|ho|hona|bhaiya|bhaiyya|bhai|bro|sir|madam|mam|uncle|anna|dear|hi|hii|hello|hey|namaste|i|we|me|my|mera|meri|mere|mujhe|the|this|these|is|are|it|its|in|into|ka|ki|ke|ko|mein|mai|chahiye|chaiye|chahie|want|need|make|give|take|should|must|be|will|would|like|can|you|u|for|of|on|as|bhi|too|thanks|thank you|thankyou|thx|file|pdf|doc|document|wala|wale|wali|rakho|rakhna|each|page|pages|pg|pgs|:|=|(|)|[|]|\"|*|_|🙏|😊|🙂|👋");
+define("fill", "please|pls|plz|plzz|plse|kindly|print|printing|prints|printout|printouts|print out|xerox|karo|kar|kardo|kar do|kr do|krdo|kar dena|kr dena|kardena|karna|krna|karwana|karwa do|karwa dena|karke|karein|dena|dedo|de do|nikal do|nikaal do|nikalna|hai|h|hain|ho|hona|bhaiya|bhaiyya|bhai|bro|sir|madam|mam|uncle|anna|dear|hi|hii|hello|hey|namaste|i|we|me|my|mera|meri|mere|mujhe|the|this|these|is|are|it|its|in|into|ka|ki|ke|ko|mein|mai|chahiye|chaiye|chahie|want|need|make|give|take|should|must|be|will|would|like|can|you|u|for|of|on|as|bhi|too|thanks|thank you|thankyou|thx|file|pdf|doc|document|wala|wale|wali|rakho|rakhna|each|page|pages|pg|pgs|:|=|(|)|[|]|\"|*|_|🙏|😊|🙂|👋");
 
 const pageWords = words("page pages pg pgs p pp pge paper sheet panna panne");
+const copyWords = words("copy copies copys copie cps set sets prints printouts photocopy photocopies");
 const toWords = words("to - se till until upto through thru tak");
 const firstWords = words("first pehla pehle pehli pahla pahle starting shuru");
+const pageWord = /^(?:page|pages|pg|pgs|pge)$/;
 const lastWords = words("last lst aakhri akhri aakhiri akhiri ending end final");
 const numberWords: Record<string, number> = {
   one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10,
@@ -86,6 +110,8 @@ const placeWords: Record<string, number> = { second: 2, third: 3, fourth: 4, fif
 
 type List = {
   type: "list"; of: "numbers" | "all" | "rest"; pages: number[];
+  /** The 10 of "10 pages", which may be a page or a count. */
+  count: number | null;
   /** Closed: more numbers after it are a new list. */
   counted: boolean;
   /** Where "and" stood, in case the list belongs to two instructions. */
@@ -94,47 +120,60 @@ type List = {
 type Part = List | { type: "mode"; mode: Mode } | { type: "except" | "exceptAfter" };
 type Gap = 0 | 1 | 2; // nothing, "and" or a comma, a new line or a full stop
 
-/** The text can mean two things, or names a page that is not there. */
-class Unclear extends Error {}
+/** Stops reading and asks. */
+class Ask extends Error {
+  readonly missing: keyof Known | undefined;
+  readonly count: number | undefined;
+  constructor(question: string, missing?: keyof Known, count?: number) {
+    super(question);
+    this.missing = missing;
+    this.count = count;
+  }
+}
 
-/** Null if the text is not clear. A number is always a page, never a count. */
-export function readPages(text: string, pageCount: number): Pages | null {
+/** "All" and "the rest" do not bring back pages that were left out before. */
+export function readMessage(text: string, pageCount: number, known: Known = {}, leftOut: number[] = []): Reading {
   try {
-    return read(text, pageCount);
+    return read(text, pageCount, known, new Set(leftOut));
   } catch (error) {
-    if (error instanceof Unclear) return null;
+    if (error instanceof Ask) {
+      return { kind: "ask", question: error.message, ...(error.missing && { missing: error.missing }), ...(error.count && { count: error.count }) };
+    }
     throw error;
   }
 }
 
-function read(text: string, pageCount: number): Pages {
-  if (text.length > maxLength) throw new Unclear();
+function read(text: string, pageCount: number, known: Known, leftOut: Set<number>): Reading {
+  if (text.length > maxLength) throw new Ask(`That message is too long for me.`);
   const clean = text.normalize("NFKC").toLowerCase().replace(/['’`]/g, "").replace(/[‐-―−]/g, "-").replace(/[\p{Emoji_Modifier}\uFE0F]/gu, "");
   const tokens = split(clean).map(plainWord);
 
   const parts: Part[] = [];
   const gaps: Gap[] = []; // gaps[i] is what stands before parts[i]
   let gap: Gap = 0;
+  let only = false, yes = false, no = false, cancel = false, copies: number | undefined, twoSided: boolean | undefined;
+  const unread: string[] = [];
   const add = (part: Part) => { parts.push(part); gaps.push(gap); gap = 0; };
   const exists = (page: number) => {
-    if (page < 1 || page > pageCount) throw new Unclear();
+    if (page < 1 || page > pageCount) throw new Ask(`There is no page ${page}.`);
     return page;
   };
   const range = (from: number, to: number) => {
     exists(from); exists(to);
-    if (to < from) throw new Unclear();
+    if (to < from) throw new Ask(`"${from} to ${to}" goes backwards. Do you mean ${to} to ${from}?`);
     return Array.from({ length: to - from + 1 }, (_, i) => from + i);
   };
-  const addNumbers = (pages: number[], counted = false) => {
+  const addNumbers = (pages: number[], count: number | null = null, counted = false) => {
     const last = parts.at(-1);
     // "3, 5 and 7" is one list. "10 pages, 3 colour" is not.
     if (last?.type === "list" && last.of === "numbers" && gap < 2 && !last.counted) {
       last.joints.push({ at: last.pages.length, and: joinedByAnd });
       last.pages.push(...pages);
       gap = 0;
-    } else add({ type: "list", of: "numbers", pages, counted, joints: [] });
+    } else add({ type: "list", of: "numbers", pages, count, counted, joints: [] });
   };
   let joinedByAnd = false;
+  let places = 0; // pages named by their place, such as "front page"
 
   const number = (i: number): { n: number; next: number; place: boolean } | null => {
     const token = tokens[i];
@@ -146,7 +185,7 @@ function read(text: string, pageCount: number): Pages {
     }
     if (Object.hasOwn(placeWords, token)) return { n: placeWords[token]!, next: i + 1, place: true };
     if (Object.hasOwn(numberWords, token)) return { n: numberWords[token]!, next: i + 1, place: false };
-    return null;
+    return token === "do" && copyWords.has(tokens[i + 1] ?? "") ? { n: 2, next: i + 1, place: false } : null;
   };
   const skipPageWords = (i: number) => {
     const start = i;
@@ -159,6 +198,11 @@ function read(text: string, pageCount: number): Pages {
     if (i > start) while (tokens[i] === ":" || tokens[i] === "=") i++;
     return i;
   };
+  const setCopies = (n: number) => {
+    if (n < 1 || n > maxCopies) throw new Ask(`I can print from 1 to ${maxCopies} copies. How many do you want?`);
+    if (copies !== undefined && copies !== n) throw new Ask("One order has the same number of copies for every page. How many copies of everything do you want?");
+    copies = n;
+  };
   /** The longest phrase that starts here. */
   const phraseAt = (i: number) => phrases.get(tokens[i]!)?.find((p) => p.tokens.every((t, k) => tokens[i + k] === t));
   /** "Front page", "cover" and "title page" are page 1. "Back page" is the last page. */
@@ -168,23 +212,29 @@ function read(text: string, pageCount: number): Pages {
     if (/^(frontpage|coverpage|titlepage)$/.test(token)) return { page: 1, next: skipPageWords(next) };
     if (token === "backpage") return { page: pageCount, next: skipPageWords(next) };
     if (!/^(front|cover|title|back)$/.test(token)) return null;
-    // "Front and back" may mean the two sides of the paper.
     const pair = /^(and|&|n|aur|\/|\+|,)$/.test(tokens[next] ?? "") ? next + 1 : next;
     if (token === "front" && tokens[pair] === "back") {
-      if (/^covers?$/.test(tokens[pair + 1] ?? "")) return { page: 1, next };
-      throw new Unclear();
+      if (/^covers?$/.test(tokens[pair + 1] ?? "")) return { page: 1, next }; // "front and back cover"
+      if (!pageWord.test(tokens[pair + 1] ?? "") || number(skipPageWords(pair + 1))) return null; // both sides
+      throw new Ask('Do you mean both sides of the paper, or the first and the last page? Please write your message again with "both sides" or "first and last page".');
     }
+    if (phraseAt(i)?.name === "double") return null; // "back to back"
     const cover = token === "cover" || tokens[next] === "cover";
     if (token !== "cover" && tokens[next] === "cover") next++;
     while (/^(ka|ke|ki|wala|wale|wali)$/.test(tokens[next] ?? "")) next++;
     const paged = pageWords.has(tokens[next] ?? "");
     if (token === "front" && !paged && lastWords.has(tokens[pair] ?? "")) return { page: 1, next: i + 1 }; // "front and last page"
-    if (!paged && !cover) throw new Unclear();
+    if (!paged && !cover) {
+      if (token === "title") return null;
+      throw new Ask(`Do you mean the ${token} page, or a side of the paper? Please write your message again with "${token === "front" ? "first" : "last"} page", "one side" or "both sides".`);
+    }
     next = skipPageWords(next);
     if (token === "back" && !cover && !tokens.some((t) => firstWords.has(t) || /^(front|cover|title)(page)?$/.test(t))) {
-      // "On the back page also" may mean the other side of the paper.
+      // "Print on the back page also" may mean both sides.
       const before = tokens[i - 1] === "the" ? tokens[i - 2] : tokens[i - 1];
-      if (/^(on|also|bhi)$/.test(before ?? "") || /^(also|bhi|too)$/.test(tokens[next] ?? "")) throw new Unclear();
+      if (/^(on|also|bhi)$/.test(before ?? "") || /^(also|bhi|too)$/.test(tokens[next] ?? "")) {
+        throw new Ask('Do you mean the last page, or both sides of the paper? Please write your message again with "last page" or "both sides".');
+      }
     }
     return { page: token === "back" ? pageCount : 1, next };
   };
@@ -192,6 +242,24 @@ function read(text: string, pageCount: number): Pages {
 
   for (let i = 0; i < tokens.length; ) {
     const token = tokens[i]!;
+    // A number of copies: "2 copies", "copies: 2", "x2", "2x".
+    const count = number(i);
+    if (count && !count.place && copyWords.has(tokens[count.next] ?? "")) { setCopies(count.n); i = count.next + 1; continue; }
+    if (count && !count.place && tokens[count.next] === "x" && !number(count.next + 1)) { setCopies(count.n); i = count.next + 1; continue; }
+    if (count && !count.place && /^(COLOUR|bw|black)$/.test(tokens[count.next] ?? "") && copyWords.has(tokens[count.next + 1] ?? "")) { // "2 colour copies"
+      setCopies(count.n);
+      tokens.splice(count.next + 1, 1);
+      i = count.next;
+      continue;
+    }
+    if (token === "x" || copyWords.has(token)) {
+      let at = i + 1;
+      while (tokens[at] === ":" || tokens[at] === "=" || tokens[at] === "-") at++;
+      const after = number(at);
+      if (after && !after.place && connector(after.next) === null && !pageWords.has(tokens[after.next] ?? "")) { setCopies(after.n); i = after.next; continue; }
+    }
+    if (token === "single" && copyWords.has(tokens[i + 1] ?? "")) { setCopies(1); i += 2; continue; }
+
     // "No cover page" leaves it out. "No, cover page colour" is a correction.
     const after = tokens[i + 1] ?? "";
     if (token === "no" && (/^(front|cover|title|back)(page)?$/.test(after) || firstWords.has(after) || lastWords.has(after))) {
@@ -200,29 +268,30 @@ function read(text: string, pageCount: number): Pages {
       continue;
     }
     const place = namedPage(i);
-    if (place) { addNumbers([place.page]); joinedByAnd = false; i = place.next; continue; }
+    if (place) { places++; addNumbers([place.page]); joinedByAnd = false; i = place.next; continue; }
 
     // First or last pages: "first 3 pages", "last page", "second last page".
     const secondLast = token === "second" && lastWords.has(tokens[i + 1] ?? "");
-    if (secondLast) { addNumbers([exists(pageCount - 1)]); i = skipPageWords(i + 2); continue; }
+    if (secondLast) { places++; addNumbers([exists(pageCount - 1)]); i = skipPageWords(i + 2); continue; }
     if (firstWords.has(token) || lastWords.has(token)) {
       let at = i + 1;
       while (/^(ke|ka|ki|wala|wale|the)$/.test(tokens[at] ?? "")) at++;
       const many = number(at);
-      if (many && !many.place && connector(many.next) === null) {
+      if (many && !many.place && connector(many.next) === null && !copyWords.has(tokens[many.next] ?? "")) {
         exists(many.n);
         addNumbers(firstWords.has(token) ? range(1, many.n) : range(pageCount - many.n + 1, pageCount));
         i = skipPageWords(many.next);
       } else {
+        places++;
         addNumbers([firstWords.has(token) ? 1 : pageCount]);
         i = skipPageWords(i + 1);
       }
       continue;
     }
     if (token === "odd" || token === "even") {
-      const pages = range(1, pageCount).filter((page) => (page % 2 === 1) === (token === "odd"));
-      if (!pages.length) throw new Unclear();
-      add({ type: "list", of: "numbers", pages, counted: true, joints: [] });
+      const pages = range(1, pageCount).filter((page) => (page % 2 === 1) === (token === "odd") && !leftOut.has(page));
+      if (!pages.length) throw new Ask("There are no such pages.");
+      add({ type: "list", of: "numbers", pages, count: null, counted: true, joints: [] });
       i = skipPageWords(i + 1);
       continue;
     }
@@ -233,26 +302,37 @@ function read(text: string, pageCount: number): Pages {
       let next = i + phrase.tokens.length;
       const name = phrase.name;
       if (name === "colour" || name === "bw" || name === "skip") {
-        const last = parts.at(-1);
-        if (!(last?.type === "mode" && last.mode === name)) add({ type: "mode", mode: name }); // "not colour, black" says it twice
+        if (name === "skip" && i === 0 && /^(nahi|nahin|nhi)$/.test(token) && phrase.tokens.length === 1) no = true;
+        else {
+          const last = parts.at(-1);
+          if (!(last?.type === "mode" && last.mode === name)) add({ type: "mode", mode: name }); // "not colour, black" says it twice
+        }
       } else if (name === "all" || name === "rest") {
         const many = number(next);
         if (many && pageWords.has(tokens[many.next] ?? "")) { // "all 10 pages"
-          if (name === "all" && many.n !== pageCount) throw new Unclear();
+          if (name === "all" && many.n !== pageCount) throw new Ask(`Your file has ${pageCount} page${pageCount === 1 ? "" : "s"}, not ${many.n}.`);
           if (name === "all") next = many.next;
         }
-        add({ type: "list", of: name, pages: name === "all" ? range(1, pageCount) : [], counted: false, joints: [] });
+        add({ type: "list", of: name, pages: name === "all" ? range(1, pageCount).filter((page) => next > i + phrase.tokens.length || !leftOut.has(page)) : [], count: null, counted: false, joints: [] });
         next = skipPageWords(next);
       } else if (name === "except" || name === "exceptAfter") add({ type: name });
-      else if (name === "and") {
+      else if (name === "only") only = true;
+      else if (name === "double" || name === "single") {
+        if (twoSided !== undefined && twoSided !== (name === "double")) throw new Ask("Do you want one side or both sides?");
+        twoSided = name === "double";
+      } else if (name === "and") {
         const last = parts.at(-1);
         const page = skipPageWords(next);
         if (token === "but" && last?.type === "list" && last.of === "all" && number(page)) add({ type: "except" }); // "all but 3"
         else { if (gap === 0) gap = 1; joinedByAnd = token !== ","; }
       } else if (name === "break") gap = 2;
+      else if (name === "yes") yes = true;
+      else if (name === "no") no = true;
+      else if (name === "cancel") cancel = true;
       i = next;
       continue;
     }
+    if (token === "no" && i === 0) { no = true; i++; continue; }
 
     // "From 1 to 3" is clear. "From page 3" does not say where to stop.
     if (token === "from") {
@@ -277,16 +357,18 @@ function read(text: string, pageCount: number): Pages {
           i = skipPageWords(to ? to.next : from + 1);
           if (tokens[i] === "tak" || tokens[i] === "till") i++;
           i = skipPageWords(i);
-          if (tokens[i] === "-" && number(i + 1)) throw new Unclear(); // "1-3-5"
+          if (tokens[i] === "-" && number(i + 1)) { unread.push("-"); i++; } // "1-3-5"
           continue;
         }
       }
       if (/^onwards?$/.test(tokens[at] ?? "")) { addNumbers(range(first.n, pageCount)); i = at + 1; continue; }
       const counted = !named && at > first.next;
-      const last = parts.at(-1);
-      const continues = last?.type === "list" && last.of === "numbers" && gap < 2 && !last.counted;
-      if (counted && !continues && /s$/.test(tokens[first.next]!)) throw new Unclear(); // "3 pages" may be a count
-      addNumbers([exists(first.n)], counted && !continues);
+      if (counted && first.n === pageCount && pageCount > 1) add({ type: "list", of: "all", pages: range(1, pageCount), count: null, counted: false, joints: [] });
+      else {
+        const last = parts.at(-1);
+        const continues = last?.type === "list" && last.of === "numbers" && gap < 2 && !last.counted;
+        addNumbers([first.n], counted && !continues && first.n !== 1 ? first.n : null, counted && !continues);
+      }
       joinedByAnd = false;
       i = at;
       continue;
@@ -296,19 +378,61 @@ function read(text: string, pageCount: number): Pages {
     if (token === "-" && !(number(i - 1) && number(i + 1))) { i++; continue; }
     if (pageWords.has(token)) { i++; continue; }
     if (token === "a" && !number(i + 1)) { i++; continue; } // but not "A4"
-    throw new Unclear(); // a word we do not know
+    unread.push(token === "COLOUR" ? "colour" : token);
+    i++;
   }
 
+  if (unread.length) {
+    throw new Ask(`I did not understand "${unread.slice(0, 5).join(" ").slice(0, 40)}".`);
+  }
+  const nothingElse = !parts.length && copies === undefined && twoSided === undefined && !only;
+  if (cancel || (yes && no)) {
+    if (cancel && nothingElse && !no) return { kind: "cancel" };
+    throw new Ask("I am not sure what you mean.");
+  }
+  if (nothingElse) return { kind: yes ? "yes" : no ? "no" : "nothing" };
+
+  const result: Extract<Reading, { kind: "change" }> = { kind: "change" };
+  if (copies !== undefined) result.copies = copies;
+  if (twoSided !== undefined) result.twoSided = twoSided;
   const lists = parts.filter((part) => part.type === "list");
-  if (lists.every((list) => list.of === "rest")) throw new Unclear(); // the rest of what?
-  return sortPages(parts, gaps, pageCount);
+  if (!lists.length) {
+    if (parts.some((part) => part.type !== "mode") || parts.length > 1) {
+      throw new Ask("Which pages do you mean?");
+    }
+    if (parts[0]?.type === "mode") {
+      result.mode = parts[0].mode;
+      if (only && result.mode === "colour") result.onlyColour = true;
+    }
+    return result;
+  }
+  const [a, b] = parts;
+  if (parts.length === 2 && lists.length === 1 && lists[0]!.of === "rest") { // "rest black": the rest of the earlier choice
+    const mode = a!.type === "mode" ? a : b;
+    if (mode?.type === "mode") return { ...result, rest: mode.mode };
+  }
+  const alone = !only && parts.every((part) => part.type === "mode" || (part.type === "list" && part.of === "numbers"))
+    && lists.reduce((sum, list) => sum + list.pages.length, 0) === places;
+  result.pages = { ...sortPages(parts, gaps, pageCount, known, only, leftOut), alone };
+  return result;
 }
 
 // ---- From parts to pages ----
 
-function sortPages(parts: Part[], gaps: Gap[], pageCount: number): Pages {
+const unclear = () => new Ask("I am not sure which pages should be colour.");
+const askEach = (pages: number[], missing: keyof Known) =>
+  new Ask(`What about ${namePages(pages)}?`, missing);
+
+function sortPages(parts: Part[], gaps: Gap[], pageCount: number, known: Known, only: boolean, leftOut: Set<number>): Omit<Pages, "alone"> {
   parts = [...parts];
   gaps = [...gaps];
+  const everyPage = Array.from({ length: pageCount }, (_, i) => i + 1).filter((page) => !leftOut.has(page));
+  // The number after "except" is always a page.
+  parts.forEach((part, i) => {
+    const pages = part.type === "except" ? parts[i + 1] : part.type === "exceptAfter" ? parts[i - 1] : undefined;
+    if (pages?.type === "list") pages.count = null;
+  });
+  checkNumbers(parts, pageCount, known);
   const left = takeExceptions(parts, gaps); // pages named after "except"
   let bound = bind(parts, gaps);
   if (!bound) {
@@ -323,7 +447,7 @@ function sortPages(parts: Part[], gaps: Gap[], pageCount: number): Pages {
         [...gaps.slice(0, i + 1), 1, ...gaps.slice(i + 1)]);
     }
   }
-  if (!bound) throw new Unclear();
+  if (!bound) throw unclear();
 
   const modes = new Map<number, Set<Mode>>();
   const mark = (page: number, mode: Mode) => modes.set(page, (modes.get(page) ?? new Set()).add(mode));
@@ -338,25 +462,53 @@ function sortPages(parts: Part[], gaps: Gap[], pageCount: number): Pages {
     else if (isAll(list)) background.push({ list, mode });
     else list.pages.forEach((page) => mark(page, mode));
   }
-  if (background.length > 1) throw new Unclear();
+  if (background.length > 1) throw unclear();
   for (const { list, mode } of background) for (const page of list.pages) if (!modes.has(page)) mark(page, mode);
   for (const { list, mode } of bound) {
     if (list.of !== "rest") continue;
     if (!mode) { plainRest = true; continue; }
-    for (let page = 1; page <= pageCount; page++) if (!modes.has(page) && !plain.has(page)) mark(page, mode);
+    for (const page of everyPage) if (!modes.has(page) && !plain.has(page)) mark(page, mode);
   }
-  if (plainRest) for (let page = 1; page <= pageCount; page++) if (!modes.has(page)) plain.add(page);
+  if (plainRest) for (const page of everyPage) if (!modes.has(page)) plain.add(page);
 
   // "Print 1-10, colour 3": the plain list holds the colour page, so the others
   // are black and white. "1-3 colour, 4-6" does not say what 4-6 should be.
   const named = [...modes.keys()].filter((page) => !modes.get(page)!.has("skip"));
   const open = [...plain].filter((page) => !modes.has(page)).sort((a, b) => a - b);
-  if (open.length && named.length && (plainRest || !named.every((page) => plain.has(page)))) throw new Unclear();
+  if (open.length && (known.plain || (named.length && (plainRest || !named.every((page) => plain.has(page)))))) {
+    if (!known.plain) throw askEach(open, "plain");
+    open.forEach((page) => mark(page, known.plain!));
+  }
 
   const has = (mode: Mode) => [...modes].filter(([, set]) => set.has(mode)).map(([page]) => page).sort((a, b) => a - b);
-  const skip = [...new Set([...has("skip"), ...(named.length ? [] : left)])].sort((a, b) => a - b);
-  if ([...modes.values()].some((set) => set.size > 1)) throw new Unclear(); // "1-3 colour, 3 black"
-  return { colour: has("colour"), bw: has("bw"), skip, plain: [...plain].filter((page) => !modes.has(page) && !skip.includes(page)).sort((a, b) => a - b) };
+  // "All colour except 3" and "only 3 colour" leave open what happens to the rest.
+  const others = left.length && named.length ? left.filter((page) => !modes.has(page) && !plain.has(page) && !leftOut.has(page))
+    : only && has("colour").length ? everyPage.filter((page) => !modes.has(page) && !plain.has(page)) : [];
+  if (others.length) {
+    if (!known.others) throw askEach(others, "others");
+    others.forEach((page) => mark(page, known.others!));
+  }
+  const skip = [...new Set([...has("skip"), ...(named.length || known.others ? [] : left)])].sort((a, b) => a - b);
+  const colour = has("colour").filter((page) => !skip.includes(page));
+  const bw = has("bw").filter((page) => !skip.includes(page) && !colour.includes(page));
+  return {
+    colour, bw, skip, only,
+    plain: [...plain].filter((page) => !modes.has(page) && !skip.includes(page)).sort((a, b) => a - b),
+    twice: has("bw").filter((page) => colour.includes(page)),
+  };
+}
+
+/** Every page must exist. "10 pages" can be page 10 or ten pages, so that is asked. */
+function checkNumbers(parts: Part[], pageCount: number, known: Known) {
+  const lists = parts.filter((part) => part.type === "list" && part.of === "numbers") as List[];
+  const counts = lists.filter((list) => list.count !== null);
+  for (const { count } of counts) if (count! > pageCount) throw new Ask(`Your file has only ${pageCount} page${pageCount === 1 ? "" : "s"}, not ${count}.`);
+  for (const list of lists) for (const page of list.pages) if (page < 1 || page > pageCount) throw new Ask(`There is no page ${page}.`);
+  if (counts.length > 1) throw new Ask(`Please write page numbers, such as "1-${counts[0]!.count}", not "${counts[0]!.count} pages".`);
+  for (const list of counts) {
+    if (!known.count) throw new Ask(`Do you mean page ${list.count}, or pages 1 to ${list.count}?`, "count", list.count!);
+    if (known.count === "pages") list.pages = Array.from({ length: list.count! }, (_, i) => i + 1);
+  }
 }
 
 /** Takes "except 3" out of the parts and out of the list before it. Returns those pages. */
@@ -368,7 +520,7 @@ function takeExceptions(parts: Part[], gaps: Gap[]): number[] {
     if (part.type !== "except" && part.type !== "exceptAfter") continue;
     const after = part.type === "exceptAfter"; // "3 chhod ke sab colour"
     const excluded = parts[after ? i - 1 : i + 1];
-    if (excluded?.type !== "list" || excluded.of !== "numbers") throw new Unclear();
+    if (excluded?.type !== "list" || excluded.of !== "numbers") throw unclear();
     let base: Part | undefined = after ? parts[i + 1] : undefined;
     if (!after) {
       let b = i - 1;
@@ -379,7 +531,7 @@ function takeExceptions(parts: Part[], gaps: Gap[]): number[] {
       const modeAtFront = parts[b - 1]?.type === "mode";
       if (base?.type === "list" && modeAfter) {
         // "All except 3 colour": is 3 the colour page, or the others?
-        if (!modeBefore && !modeAtFront) throw new Unclear();
+        if (!modeBefore && !modeAtFront) throw unclear();
         // "All colour except 3 black": 3 has its own instruction.
         base.pages = base.pages.filter((page) => !excluded.pages.includes(page));
         base.of = "numbers";
@@ -388,12 +540,12 @@ function takeExceptions(parts: Part[], gaps: Gap[]): number[] {
       }
     }
     if (base === undefined && !after) { // "print except 3"
-      throw new Unclear();
+      throw new Ask(`Which pages do you want? You can write "all except ${formatPages(excluded.pages)}".`);
     }
-    if (base?.type !== "list" || base.of === "rest") throw new Unclear();
+    if (base?.type !== "list" || base.of === "rest") throw unclear();
     base.pages = base.pages.filter((page) => !excluded.pages.includes(page));
     base.of = "numbers"; // it no longer means every page
-    if (!base.pages.length) throw new Unclear();
+    if (!base.pages.length) throw new Ask("Then nothing is left to print.");
     left.push(...excluded.pages);
     remove(after ? i - 1 : i, 2);
     i -= after ? 2 : 1;
@@ -407,7 +559,7 @@ function takeExceptions(parts: Part[], gaps: Gap[]): number[] {
  */
 function bind(parts: Part[], gaps: Gap[]): { list: List; mode: Mode | null }[] | null {
   const modeAt = parts.flatMap((part, i) => (part.type === "mode" ? [i] : []));
-  if (modeAt.length > 8) throw new Unclear();
+  if (modeAt.length > 8) throw new Ask(`That is a lot at once. Please write it shorter.`);
   let best = Infinity, winner: Map<number, number> | null = null, tie = false;
   const listCount = parts.length - modeAt.length;
   const attempt = (k: number, cost: number, used: Map<number, number>) => {

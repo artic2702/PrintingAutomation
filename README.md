@@ -37,9 +37,10 @@ and a dark look, under Appearance. Each computer remembers its own choice.
 "Try a student message" shows what a student will see on WhatsApp, which is not
 connected yet. Send a file as the student. The shop answers with the page count,
 the pages that have colour and the prices, and the student taps: colour, copies,
-sides, yes, and how to pay. Typed messages are ignored. Only a file with 10 pages
-or more asks for page numbers, such as "1-3, 7", to choose single pages. An order
-made there is a real order.
+sides, yes, and how to pay. Only after "Customize" does the student type, for
+example "1 to 3 colour, rest black, 2 copies" or "print all the pages, front page
+in colour". If the shop does not understand a word, it says so and changes
+nothing. Other typed messages are ignored. An order made there is a real order.
 
 **Test mode is on at first.** Finished pages are saved in `test-output` and no
 paper is used. To print on paper, change `PRINT_MODE=test` to `PRINT_MODE=real`

@@ -554,7 +554,7 @@ function newChat() {
   $("#chat-start-help").textContent = "Fill this in before the first message.";
   $("#chat-file").hidden = false;
   for (const input of chatStart.querySelectorAll("input")) input.disabled = false;
-  chatLog.replaceChildren(h("p", { className: "empty", textContent: "Send a PDF, Word file or photo, as a student would. The shop answers with choices to tap." }));
+  chatLog.replaceChildren(h("p", { className: "empty", textContent: "Send a PDF, Word file or photo, as a student would. The shop answers with choices to tap. After “Customize”, type what you want, for example “front page colour, rest black”." }));
   showChoice(null);
 }
 $("#chat-again").onclick = () => { newChat(); $("#chat-text").focus(); };
@@ -598,7 +598,7 @@ function showReplies(replies, tapped = false) {
       choices.append(open);
     }
     if (choices.children.length) message.append(choices);
-    if (tapped) (choices.children[0] ?? $("#chat-text")).focus({ preventScroll: true }); // the next choice, also with the keyboard
+    if (tapped) ((!reply.typing && choices.children[0]) || $("#chat-text")).focus({ preventScroll: true }); // the next choice, also with the keyboard
     showChoice(reply.choice);
     toEnd();
   }

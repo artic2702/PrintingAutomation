@@ -1,6 +1,6 @@
 // The steps of a chat with a student: pages and colour, copies, sides, confirm, pay.
-// The student taps. Typed text counts only when we ask for page numbers. It knows
-// nothing about the dashboard, so WhatsApp can use it later. WhatsApp allows 1024
+// The student taps. Typed text counts only in Customize, where the student writes
+// how to print the pages. It knows nothing about the dashboard, so WhatsApp can use it later. WhatsApp allows 1024
 // characters, and then 3 buttons (20 characters each) or one list: a menu button
 // (20) that opens at most 10 rows (title 24, description 72). One tap, one choice.
 // https://developers.facebook.com/docs/whatsapp/cloud-api/messages/interactive-list-messages/
@@ -8,7 +8,7 @@ import { randomUUID } from "node:crypto";
 import { UserError } from "../errors.ts";
 import { formatPages, parsePages } from "../pages.ts";
 import type { ChatRow, FileRow, OrderRow, Shop, WaitingChat } from "../shop.ts";
-import { namePages, readPages } from "./read.ts";
+import { namePages, readMessage, type Known, type Mode, type Reading } from "./read.ts";
 
 export type Button = { id: string; title: string };
 export type Row = Button & { description: string };
@@ -22,9 +22,13 @@ export type Choice = {
   price: { bwCount: number; colourCount: number; bw: number; colour: number; total: number } | null;
 };
 /** Either buttons or a list, never both. */
-export type Reply = { text: string; buttons: Button[]; list: { button: string; rows: Row[] } | null; showQr: boolean; choice: Choice | null };
+export type Reply = {
+  text: string; buttons: Button[]; list: { button: string; rows: Row[] } | null; showQr: boolean; choice: Choice | null;
+  /** The student can type now. */
+  typing: boolean;
+};
 
-type Stage = "colour" | "customize" | "pickColour" | "leaveOut" | "copies" | "moreCopies" | "sides" | "confirm" | "change" | "pay" | "done" | "closed";
+type Stage = "colour" | "customize" | "question" | "copies" | "moreCopies" | "sides" | "confirm" | "change" | "pay" | "done" | "closed";
 type State = {
   /** Goes up with every reply, so old buttons can be recognised. */
   step: number;
@@ -34,19 +38,25 @@ type State = {
   pages: number[];
   /** Null until the student chooses. The other pages are black and white. */
   colour: number[] | null;
-  /** While picking: the colour pages, or the pages that stay. */
-  draft: number[];
+  /** A question about what the student typed. The answer is used to read the text again. */
+  pending: { text: string; known: Known; missing: keyof Known | null; question: string; buttons: [string, string][] } | null;
   copies: number;
   twoSided: boolean;
+  /** The student typed it, so it is not asked. */
+  copiesSet: boolean;
+  sidesSet: boolean;
   /** The student has seen the summary, so a change goes straight back to it. */
   summed: boolean;
   orderId: number | null;
   total: number | null; // the price the student saw
 };
-/** What an earlier version saved. */
+/** What earlier versions saved. */
+type TapState = Omit<State, "stage" | "pending" | "copiesSet" | "sidesSet"> & { stage: string };
 type OldState = { step: number; stage: string; colour: number[]; bw: number[]; open: number[]; copies: number; twoSided: boolean; orderId: number | null };
 
-const tapLimit = 9; // one row for each page, and "Done"
+type Change = Extract<Reading, { kind: "change" }>;
+
+const nothingChanged = "Nothing has changed.";
 const rupees = (paise: number) => `₹${(paise / 100).toLocaleString("en-IN", { minimumFractionDigits: paise % 100 ? 2 : 0 })}`;
 const sorted = (pages: Iterable<number>) => [...new Set(pages)].sort((a, b) => a - b);
 const copiesText = (n: number) => `${n} ${n === 1 ? "copy" : "copies"}`;
@@ -66,7 +76,7 @@ export function startChat(shop: Shop, input: Record<string, unknown>): { id: str
 
 const askFile = (): Reply => ({
   text: "Please send the file you want to print. If you have sent it, wait a moment while I read it. Then you can tap what you want.",
-  buttons: [], list: null, showQr: false, choice: null,
+  buttons: [], list: null, showQr: false, choice: null, typing: false,
 });
 
 /** Text sent before the file or with it is not read: the student taps instead. */
@@ -78,14 +88,18 @@ function addFile(shop: Shop, waiting: WaitingChat, fileId: unknown): Reply {
 }
 
 const firstState = (file: FileRow): State => ({
-  step: 0, stage: "colour", options: [], pages: allPages(file), colour: null, draft: [], copies: 1, twoSided: false,
+  step: 0, stage: "colour", options: [], pages: allPages(file), colour: null, pending: null, copies: 1, twoSided: false, copiesSet: false, sidesSet: false,
   summed: false, orderId: null, total: null,
 });
 
 function readState(json: string, file: FileRow): State {
-  const saved = JSON.parse(json) as State | OldState;
-  if ("pages" in saved) return saved;
-  // From an earlier version: its buttons do not work any more, so the next reply shows the current step.
+  const saved = JSON.parse(json) as State | TapState | OldState;
+  if ("copiesSet" in saved) return saved;
+  if ("pages" in saved) { // from the version where pages were tapped in Customize
+    const gone = /^(customize|pickColour|leaveOut)$/.test(saved.stage);
+    return { ...firstState(file), ...saved, stage: gone ? "customize" : saved.stage as Stage, options: gone ? [] : saved.options };
+  }
+  // From an even earlier version: its buttons do not work any more, so the next reply shows the current step.
   const pages = sorted([...saved.colour, ...saved.bw]);
   const decided = pages.length > 0 && !saved.open.length;
   const stage = saved.stage === "closed" || saved.stage === "pay" || saved.stage === "done" ? saved.stage : decided ? "confirm" : "colour";
@@ -133,36 +147,29 @@ class Chat {
     return this.act(action);
   }
 
-  /** Never chooses, confirms, pays or cancels, except that it can name pages when we ask for them. */
+  /** Counts only in Customize. It never confirms, pays or cancels. */
   typed(text: string): Reply {
     const s = this.state;
-    if (this.typesPages()) return this.typedPages(text);
+    if (s.stage === "customize") return this.read(text, {});
     return this.ask(s.stage === "done" || s.stage === "closed" ? "" : "Please tap one of the options below.");
   }
 
   private act(action: string): Reply {
     const s = this.state;
-    const [name, number] = action.split("-");
+    const [name, value] = action.split("-");
     switch (name) {
       case "allBw": return this.setColour([]);
       case "allColour": return this.setColour(s.pages);
-      case "front": return this.setColour([1]);
-      case "found": return this.setColour(this.found());
+      case "front": return this.setColour([1], "", true);
+      case "found": return this.setColour(this.found(), "", true);
       case "customize": return this.go("customize");
-      case "pickColour":
-        s.draft = (s.colour ?? []).filter((page) => s.pages.includes(page));
-        return this.go("pickColour");
-      case "leaveOut":
-        s.draft = s.pages;
-        return this.go("leaveOut");
-      case "page": return this.togglePage(Number(number));
-      case "pagesDone": return s.stage === "pickColour" ? this.setColour(s.draft) : this.setPages(s.draft);
-      case "everyPage": return this.setPages(allPages(this.file));
+      case "answer": return this.read(s.pending!.text, { ...s.pending!.known, [s.pending!.missing!]: value });
       case "back": return this.go(s.stage === "customize" ? "colour" : s.stage === "change" ? "confirm" : "customize");
       case "more": return this.go("moreCopies");
       case "copies":
-        s.copies = Number(number);
-        return this.go(!s.summed && this.canChooseSides() ? "sides" : "confirm");
+        s.copies = Number(value);
+        s.copiesSet = true;
+        return this.next();
       case "oneSide": case "bothSides":
         s.twoSided = name === "bothSides";
         return this.go("confirm");
@@ -179,50 +186,95 @@ class Chat {
 
   private go(stage: Stage, note = ""): Reply {
     this.state.stage = stage;
+    if (stage !== "question") this.state.pending = null;
     return this.ask(note);
   }
 
   // ---- Pages and colour ----
 
-  private setColour(colour: number[]): Reply {
+  private setColour(colour: number[], note = "", repeat = false): Reply {
     this.state.colour = colour;
-    return this.go(this.state.summed ? "confirm" : "copies");
+    return this.next(note, repeat);
+  }
+
+  /** Asks for copies and sides if they are not known yet, then shows the total. Can first repeat what the student chose. */
+  private next(note = "", repeat = false): Reply {
+    const s = this.state;
+    const stage = !s.summed && !s.copiesSet ? "copies" : !s.summed && !s.sidesSet && this.canChooseSides() ? "sides" : "confirm";
+    const chosen = repeat && stage !== "confirm" ? [...this.describe(), s.copiesSet && copiesText(s.copies)] : [];
+    return this.go(stage, [note, ...chosen].filter(Boolean).join("\n"));
   }
 
   /** Other pages can change what should be colour, so that is asked again. */
-  private setPages(pages: number[]): Reply {
+  private setPages(pages: number[], note: string): Reply {
     this.state.pages = pages;
     this.state.colour = null;
-    return this.go("colour");
+    return this.go("colour", note);
   }
 
-  private togglePage(page: number): Reply {
+  /** Reads what the student typed in Customize. Known holds the answers to our questions about it. */
+  private read(text: string, known: Known): Reply {
     const s = this.state;
-    const draft = s.draft.includes(page) ? s.draft.filter((other) => other !== page) : sorted([...s.draft, page]);
-    if (s.stage === "leaveOut" && !draft.length) return this.ask("At least one page must stay.");
-    s.draft = draft;
-    return this.ask();
-  }
-
-  /** Too many pages for a list, so the student types the numbers. */
-  private typesPages(): boolean {
-    const s = this.state;
-    return (s.stage === "pickColour" && s.pages.length > tapLimit) || (s.stage === "leaveOut" && this.file.page_count > tapLimit);
-  }
-
-  private typedPages(text: string): Reply {
-    const s = this.state;
-    const read = readPages(text, this.file.page_count);
-    if (s.stage === "pickColour") {
-      const colour = read && !read.skip.length ? (read.colour.length ? read.colour : read.bw.length ? [] : read.plain) : [];
-      if (colour.length && colour.every((page) => s.pages.includes(page))) return this.setColour(colour);
-    } else if (read && !read.colour.length && !read.bw.length && !(read.skip.length && read.plain.length)) {
-      const left = [...read.skip, ...read.plain];
-      const pages = allPages(this.file).filter((page) => !left.includes(page));
-      if (left.length && pages.length) return this.setPages(pages);
-      if (left.length) return this.ask("At least one page must stay.");
+    const unclear = (why: string) => this.go("customize", `${why} ${nothingChanged}`);
+    if (/^\s*(go )?back\W*$/i.test(text)) return unclear("To go back, tap the button.");
+    const reading = readMessage(text, this.file.page_count, known, this.leftOut());
+    if (reading.kind === "ask") {
+      const { question, missing, count } = reading;
+      if (!missing) return unclear(question);
+      return missing === "count" ? this.question(text, known, missing, question, [["answer-page", `Page ${count}`], ["answer-pages", `Pages 1 to ${count}`], ["back", "Go back"]])
+        : this.askMode(text, known, missing, question);
     }
-    return this.ask("I could not use that, so nothing has changed.");
+    if (reading.kind !== "change") return unclear("I did not understand which pages you want.");
+    const p = reading.pages;
+    if (reading.rest) return unclear("I do not know which pages are the rest.");
+    if (!p) {
+      if (reading.mode === "skip") return unclear("I do not know which pages to leave out.");
+      this.take(reading);
+      if (!reading.mode) return this.go("customize", `I noted ${copiesText(s.copies)}, ${s.twoSided ? "both sides" : "one side"}. Now the pages.`);
+      const found = this.found();
+      if (reading.onlyColour && found.length && found.length < s.pages.length) {
+        return this.question(text, known, null, `Do you mean everything in colour, or only ${namePages(found)}?`, [["allColour", "All colour"], ["found", "Colour pages only"], ["back", "Go back"]]);
+      }
+      return this.setColour(reading.mode === "colour" ? s.pages : [], "", true);
+    }
+    const note = p.twice.length ? `You named ${namePages(p.twice)} twice, so I put ${p.twice.length === 1 ? "it" : "them"} in colour.` : "";
+    const put: Record<Mode, number[]> = { colour: p.colour, bw: p.bw, skip: p.skip };
+    if (!put.colour.length && !put.bw.length) { // only which pages: "leave out 5" or "print 1-4"
+      const pages = p.plain.length ? p.plain : s.pages.filter((page) => !p.skip.includes(page));
+      if (!pages.length) return unclear("At least one page must stay.");
+      this.take(reading);
+      return this.setPages(pages, note);
+    }
+    // "Print 1-10, colour 3": the others of these pages are black and white. "1-3 colour": ask about the others.
+    const missing = p.plain.length ? "plain" : "others";
+    const rest = p.plain.length ? p.plain : s.pages.filter((page) => !Object.values(put).some((pages) => pages.includes(page)));
+    if (rest.length) {
+      const mode = known[missing] ?? (p.plain.length && put.colour.length ? "bw" : null);
+      if (!mode) return this.askMode(text, known, missing, [note, `What about ${namePages(rest)}?`].filter(Boolean).join("\n"));
+      put[mode] = [...put[mode], ...rest];
+    }
+    this.take(reading);
+    s.pages = sorted([...put.colour, ...put.bw]);
+    return this.setColour(sorted(put.colour), note, true);
+  }
+
+  private take({ copies, twoSided }: Change) {
+    const s = this.state;
+    if (copies !== undefined) [s.copies, s.copiesSet] = [copies, true];
+    if (twoSided !== undefined) [s.twoSided, s.sidesSet] = [twoSided, true];
+  }
+
+  private askMode(text: string, known: Known, missing: "plain" | "others", question: string): Reply {
+    return this.question(text, known, missing, question, [["answer-bw", "Black and white"], ["answer-colour", "Colour"], ["answer-skip", "Don't print"]]);
+  }
+
+  private question(text: string, known: Known, missing: keyof Known | null, question: string, buttons: [string, string][]): Reply {
+    this.state.pending = { text, known, missing, question, buttons };
+    return this.go("question");
+  }
+
+  private leftOut(): number[] {
+    return allPages(this.file).filter((page) => !this.state.pages.includes(page));
   }
 
   /** The pages to print that seem to have colour. Empty if there are none or it is not known. */
@@ -253,7 +305,7 @@ class Chat {
     switch (s.stage) {
       case "colour": return this.askColour(note);
       case "customize": return this.askCustom(note);
-      case "pickColour": case "leaveOut": return this.typesPages() ? this.askNumbers(note) : this.askTaps(note);
+      case "question": return this.say([note, s.pending!.question], s.pending!.buttons);
       case "copies": return this.say([note, `How many copies? One copy is ${rupees(this.price(s.colour!, 1))}.`], [["copies-1", "1 copy"], ["copies-2", "2 copies"], ["more", "More"]]);
       case "moreCopies": return this.sayList([note, "How many copies? For any other number, ask at the counter."], "Choose copies",
         [3, 4, 5, 6, 7, 8, 9, 10, 20, 50].map((n) => [`copies-${n}`, copiesText(n), rupees(this.price(s.colour!, n))]));
@@ -275,77 +327,59 @@ class Chat {
         : `${upper(namePages(found))} ${found.length === 1 ? "has" : "have"} colour.`);
     }
     lines.push(`All black and white: ${rupees(this.price([]))}`, `All colour: ${rupees(this.price(s.pages))}`);
-    if (s.copies > 1) lines.push(`These prices are for ${copiesText(s.copies)}.`);
-    lines.push(count > 1 ? "To mix them or leave out pages, tap Customize." : "Which one do you want?");
+    if (s.copies > 1 || s.twoSided) lines.push(`These prices are for ${copiesText(s.copies)}${s.twoSided ? ", both sides" : ""}.`);
+    lines.push(count > 1 ? "To mix them or leave out pages, tap Customize and type it." : "Which one do you want?");
     return this.say(lines, [["allBw", "All black and white"], ["allColour", "All colour"], ...(count > 1 ? [["customize", "Customize"] as const] : [])]);
   }
 
+  /** The student types here. Every example fits this file. */
   private askCustom(note: string): Reply {
     const s = this.state;
-    const found = this.found(), rest = "the rest black and white";
-    const rows: [string, string, string][] = [];
-    if (s.pages.length > 1) {
-      if (s.pages[0] === 1) rows.push(["front", "Front page in colour", `Page 1 in colour, ${rest}. ${rupees(this.price([1]))}`]);
-      if (found.length && found.length < s.pages.length && !(found.length === 1 && found[0] === 1)) {
-        const names = namePages(found).length <= 24 ? upper(namePages(found)) : `${found.length} pages`;
-        rows.push(["found", "Colour pages in colour", `${names} in colour, ${rest}. ${rupees(this.price(found))}`]);
-      }
-      rows.push(["pickColour", "Choose colour pages", s.pages.length > tapLimit ? "Type the page numbers you want in colour" : "Tap the pages you want in colour"]);
-    }
-    rows.push(["leaveOut", "Leave out pages", "Do not print some of the pages"], ["back", "Go back", "All black and white, or all colour"]);
-    return this.sayList([note, "How should I print it?"], "See options", rows);
-  }
-
-  private askTaps(note: string): Reply {
-    const s = this.state;
-    if (s.stage === "leaveOut") {
-      const left = allPages(this.file).filter((page) => !s.draft.includes(page));
-      return this.sayList([note, `Print: ${namePages(s.draft)}`, left.length && `Leave out: ${namePages(left)}`, "Tap a page to change it. Tap Done when it is right."], "Choose pages", [
-        ...allPages(this.file).map((page): [string, string, string] => (s.draft.includes(page)
-          ? [`page-${page}`, `Page ${page}: print`, "Tap to leave it out"] : [`page-${page}`, `Page ${page}: left out`, "Tap to print it"])),
-        ["pagesDone", "Done", `Print ${namePages(s.draft)}`]]);
-    }
-    const bw = s.pages.filter((page) => !s.draft.includes(page));
-    return this.sayList([note, s.draft.length && `Colour: ${namePages(s.draft)}`, bw.length && `Black and white: ${namePages(bw)}`, "Tap a page to change it. Tap Done when it is right."], "Choose pages", [
-      ...s.pages.map((page): [string, string, string] => (s.draft.includes(page)
-        ? [`page-${page}`, `Page ${page}: colour`, "Tap for black and white"] : [`page-${page}`, `Page ${page}: black`, "Tap for colour"])),
-      ["pagesDone", "Done", `${s.draft.length || "No"} ${s.draft.length === 1 ? "page" : "pages"} in colour. ${rupees(this.price(s.draft))}`]]);
-  }
-
-  private askNumbers(note: string): Reply {
-    const s = this.state;
-    const colour = s.stage === "pickColour", count = this.file.page_count;
-    const from = colour ? s.pages : allPages(this.file); // more than 9, so the example always fits
-    const example = formatPages([from[0]!, from[1]!, from[2]!, from[6]!]).replaceAll(",", ", ");
+    const count = this.file.page_count, found = this.found(), left = this.leftOut();
+    const several = s.pages.length > 1;
+    const front = several && s.pages[0] === 1;
+    const some = found.length > 0 && found.length < s.pages.length && !(front && found.length === 1 && found[0] === 1);
+    const examples = several ? [
+      `${formatPages(s.pages.slice(0, Math.min(3, s.pages.length - 1))).replaceAll(",", ", ")} colour, rest black`,
+      front && "front page colour, rest black, 2 copies",
+      `leave out ${s.pages[4] ?? s.pages.at(-1)}`,
+    ] : [`page ${s.pages[0]} colour, 2 copies`];
+    if (left.length) examples.push(`print 1-${count}`);
     return this.say([
-      note, `Your file has ${count} pages.`, colour && s.pages.length < count && `I will print ${namePages(s.pages)}.`,
-      `Type the numbers of the pages ${colour ? "you want in colour" : "to leave out"}, such as "${example}".`,
-      colour && "The rest will be black and white.",
-    ], [...(!colour && s.pages.length < count ? [["everyPage", "Print all pages"] as const] : []), ["back", "Go back"]]);
+      note, `Your file has ${count} pages.`, left.length > 0 && `Not printed now: ${namePages(left)}`,
+      "Type how you want it. For example:", ...examples.map((example) => example && `"${example}"`),
+      (front || some) && "Or tap a button. The other pages are then black and white.",
+      front && `Front page colour: ${rupees(this.price([1]))}`, some && `Colour pages only (${namePages(found)}): ${rupees(this.price(found))}`,
+    ], [...(front ? [["front", "Front page colour"] as const] : []), ...(some ? [["found", "Colour pages only"] as const] : []), ["back", "Go back"]]);
+  }
+
+  /** Which pages are colour, black and white, and not printed. */
+  private describe(): string[] {
+    const { pages, colour } = this.state;
+    const bw = pages.filter((page) => !colour!.includes(page)), left = this.leftOut();
+    return [
+      ...(colour!.length ? [`Colour: ${namePages(colour!)}`] : []), ...(bw.length ? [`Black and white: ${namePages(bw)}`] : []),
+      ...(left.length ? [`Not printed: ${namePages(left)}`] : []),
+    ];
   }
 
   private askConfirm(note: string): Reply {
     const s = this.state;
-    const colour = s.colour!, bw = s.pages.filter((page) => !colour.includes(page));
     const lines = [note];
     if (s.twoSided && !this.canChooseSides()) {
       s.twoSided = false;
       if (s.pages.length > 1) lines.push("This shop cannot print these pages on both sides, so they are on one side.");
     }
     s.summed = true;
-    s.total = this.price(colour);
-    const left = allPages(this.file).filter((page) => !s.pages.includes(page));
-    if (colour.length) lines.push(`Colour: ${namePages(colour)}`);
-    if (bw.length) lines.push(`Black and white: ${namePages(bw)}`);
-    if (left.length) lines.push(`Not printed: ${namePages(left)}`);
-    lines.push(`${copiesText(s.copies)}, ${s.twoSided ? "both sides" : "one side"}`, `Total: ${rupees(s.total)}`, "Is this right?");
+    s.total = this.price(s.colour!);
+    lines.push(...this.describe(), `${copiesText(s.copies)}, ${s.twoSided ? "both sides" : "one side"}`, `Total: ${rupees(s.total)}`, "Is this right?");
     return this.say(lines, [["yes", "Yes, correct"], ["change", "Change"], ["cancel", "Cancel"]]);
   }
 
   private askChange(note: string): Reply {
     const s = this.state;
     return this.sayList([note, "What do you want to change?"], "See options", [
-      ["changePages", "Colour and pages", "Choose colour again, or leave out pages"], ["changeCopies", "Copies", `Now ${copiesText(s.copies)}`],
+      ["changePages", "Colour and pages", "Choose colour again, or type what you want"], ["changeCopies", "Copies", `Now ${copiesText(s.copies)}`],
       ...(this.canChooseSides() ? [["changeSides", "Sides", `Now ${s.twoSided ? "both sides" : "one side"}`] as [string, string, string]] : []),
       ["back", "Change nothing", "Go back to the total"]]);
   }
@@ -412,6 +446,7 @@ class Chat {
     return {
       text: lines.filter(Boolean).join("\n"), buttons: buttons.map(([action, title]) => ({ id: id(action), title })),
       list: list && { ...list, rows: list.rows.map((row) => ({ ...row, id: id(row.id) })) }, showQr: false, choice: this.choice(),
+      typing: s.stage === "customize",
     };
   }
 
@@ -423,8 +458,7 @@ class Chat {
   private choice(): Choice | null {
     const s = this.state;
     if (s.stage === "closed") return null;
-    const pages = s.stage === "leaveOut" ? s.draft : s.pages;
-    const picked = s.stage === "leaveOut" ? null : s.stage === "pickColour" && !this.typesPages() ? s.draft : s.colour;
+    const { pages, colour: picked } = s;
     const list = (some: number[]) => (some.length ? formatPages(some) : "");
     const shown = {
       file: this.file.name, pageCount: this.file.page_count, copies: s.copies, twoSided: s.twoSided,
