@@ -3,6 +3,8 @@
 Takes print orders for a college print shop, works out the price, and prints
 them once they are paid. Everything runs on one Windows computer.
 
+![The orders screen](docs/screenshots/orders-light.png)
+
 ## Start
 
 You need Docker Desktop, open and running. The first time, also download the
@@ -28,6 +30,9 @@ kept. `docker compose down -v` also deletes all orders and files.
 2. Press "Add an order", choose a file and click the pages that need colour.
 3. When the student has paid, press "Mark paid and print".
 4. When the student collects it, press "Handed over".
+
+Click an order to see its pages, price and other actions. Settings also has a light
+and a dark look, under Appearance. Each computer remembers its own choice.
 
 "Try a student message" shows what a student will see on WhatsApp, which is not
 connected yet. Send a file, then type or tap as the student. The message can also
@@ -59,6 +64,8 @@ the port to others before a login is added.
 
 - `server`: orders, prices and the dashboard. Student files are opened in a
   separate container without internet.
+- `docs/design`: the approved look of the dashboard. `docs/screenshots` shows the
+  real one, with made-up names.
 - `print-agent`: the Windows print program. See [its README](print-agent/README.md).
 
 ## Test

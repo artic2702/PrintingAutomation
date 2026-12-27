@@ -87,11 +87,11 @@ try {
     await call("POST", `/api/orders/${id}/handed-over`, {});
     console.log(`ok  chat ${JSON.stringify(text)} ${steps.filter((s) => typeof s === "string").join(" > ")}: ${parts.map((p) => p[0]).join(", ")} (order ${id})`);
   };
-  await chatOrder("3 and 7 to 8 colored and 1 to 2 non colored and 8 to 9 non colored", [/Not printed: pages 4-6 and 10/, /Total: Rs 36/, "Yes, correct", "Pay at counter"],
+  await chatOrder("3 and 7 to 8 colored and 1 to 2 non colored and 8 to 9 non colored", [/Not printed: pages 4-6 and 10/, /Total: ₹36/, "Yes, correct", "Pay at counter"],
     [["1-2 grey", 2, false], ["3 and 7-8 colour", 3, true], ["9 grey", 1, false]]);
-  await chatOrder("", [/All black and white: Rs 20\nAll colour: Rs 100/, "Customize", /Rs 44/, "Colour pages only", "Yes, correct", "UPI QR"],
+  await chatOrder("", [/All black and white: ₹20\nAll colour: ₹100/, "Customize", /₹44/, "Colour pages only", "Yes, correct", "UPI QR"],
     [["1-2 grey", 2, false], ["3 colour", 1, true], ["4-6 grey", 3, false], ["7-8 colour", 2, true], ["9-10 grey", 2, false]]);
-  await chatOrder("", [/All black and white/, "print me all the pages and front page should be coloured", /Colour: page 1\nBlack and white: pages 2-10\n[^]*Total: Rs 28/, "Yes, correct", "UPI QR"],
+  await chatOrder("", [/All black and white/, "print me all the pages and front page should be coloured", /Colour: page 1\nBlack and white: pages 2-10\n[^]*Total: ₹28/, "Yes, correct", "UPI QR"],
     [["1 colour", 1, true], ["2-10 grey", 9, false]], "Colour cover.pdf", "1,3,7-8");
   await chatOrder("all black and white", ["haan", "cash"], [["1-10 grey", 10, false]]);
 

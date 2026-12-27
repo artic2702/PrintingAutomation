@@ -65,6 +65,8 @@ function requireLocal(req: IncomingMessage) {
 const statics: Record<string, [string, string]> = {
   "/": ["index.html", "text/html; charset=utf-8"],
   "/app.js": ["app.js", "text/javascript; charset=utf-8"],
+  "/theme.js": ["theme.js", "text/javascript; charset=utf-8"],
+  "/icon.svg": ["icon.svg", "image/svg+xml"],
   "/style.css": ["style.css", "text/css; charset=utf-8"],
 };
 
@@ -109,9 +111,12 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
   }
 
   if (route === "GET /api/overview") {
-    const connected = agent !== null && Date.now() - agent.seen < 15_000;
+    const overview = shop.overview();
+    // The agent is silent while it prints, so a long print is not a lost connection.
+    const patience = overview.orders.some((o) => o.at_printer) ? 5 * 60_000 : 15_000;
+    const connected = agent !== null && Date.now() - agent.seen < patience;
     return sendJson(res, 200, {
-      ...shop.overview(), settings: shop.settings(),
+      ...overview, settings: shop.settings(),
       agent: { connected, testMode: agent?.testMode ?? true, printers: agent?.printers ?? [] },
     });
   }

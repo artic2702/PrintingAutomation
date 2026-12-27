@@ -9,7 +9,16 @@ import type { ChatRow, FileRow, OrderRow, Shop, WaitingChat } from "../shop.ts";
 import { maxLength, namePages, readMessage, type Known, type Mode, type Reading } from "./read.ts";
 
 export type Button = { id: string; title: string };
-export type Reply = { text: string; buttons: Button[]; showQr: boolean };
+/** What the shop understood so far, for a screen that can show it. The counts and prices are for all copies. */
+export type Choice = {
+  file: string; pageCount: number; colour: string; bw: string;
+  /** Pages that still need colour or black and white. */
+  open: string;
+  copies: number; twoSided: boolean;
+  /** Null until every page is decided. */
+  price: { bwCount: number; colourCount: number; bw: number; colour: number; total: number } | null;
+};
+export type Reply = { text: string; buttons: Button[]; showQr: boolean; choice?: Choice | null };
 
 type Action = "allBw" | "allColour" | "customize" | "found" | "type" | "yes" | "change" | "cancel"
   | "upi" | "counter" | "pageNumber" | "answerColour" | "answerBw" | "answerSkip";
@@ -31,7 +40,7 @@ type State = {
 };
 type Change = Extract<Reading, { kind: "change" }>;
 
-const rupees = (paise: number) => `Rs ${(paise / 100).toLocaleString("en-IN", { minimumFractionDigits: paise % 100 ? 2 : 0 })}`;
+const rupees = (paise: number) => `₹${(paise / 100).toLocaleString("en-IN", { minimumFractionDigits: paise % 100 ? 2 : 0 })}`;
 const sorted = (pages: Iterable<number>) => [...new Set(pages)].sort((a, b) => a - b);
 const copiesText = (n: number) => `${n} ${n === 1 ? "copy" : "copies"}`;
 const typeHelp = 'Type the pages, for example: "1-3 colour, rest black, 2 copies"';
@@ -416,7 +425,23 @@ class Chat {
     s.step++;
     s.buttons = buttons.map(([action, title]) => ({ action, title }));
     this.shop.saveChat({ ...this.row, state: JSON.stringify(s) });
-    return { text: text.trim(), buttons: s.buttons.map((b) => ({ id: `${s.step}:${b.action}`, title: b.title })), showQr };
+    return { text: text.trim(), buttons: s.buttons.map((b) => ({ id: `${s.step}:${b.action}`, title: b.title })), showQr, choice: s.stage === "closed" ? null : this.choice() };
+  }
+
+  private choice(): Choice {
+    const s = this.state;
+    const pages = sorted([...s.colour, ...s.bw]);
+    // An order keeps the price it was made with.
+    const q = s.orderId !== null ? this.shop.order(s.orderId)
+      : pages.length && !s.open.length ? this.shop.quote({ fileId: this.file.id, pages: formatPages(pages), colourPages: formatPages(s.colour), copies: s.copies }) : null;
+    const price = q && ("bw_count" in q
+      ? { bwCount: q.bw_count, colourCount: q.colour_count, bw: q.bw_count * q.bw_price, colour: q.colour_count * q.colour_price, total: q.total }
+      : { bwCount: q.bwCount, colourCount: q.colourCount, bw: q.bwCount * q.bwPrice, colour: q.colourCount * q.colourPrice, total: q.total });
+    const list = (some: number[]) => (some.length ? formatPages(some) : "");
+    return {
+      file: this.file.name, pageCount: this.file.page_count, colour: list(s.colour), bw: list(s.bw), open: list(s.open),
+      copies: s.copies, twoSided: s.twoSided, price,
+    };
   }
 }
 

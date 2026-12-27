@@ -41,10 +41,14 @@ test("the owner's example message", () => {
   const chat = begin({ text: "1 to 3 colored and 7 to 8 non colored and 8 to 10 colored" });
   assert.equal(chat.last().text, [
     "You listed page 8 twice, so it is in colour.", "Colour: pages 1-3 and 8-10", "Black and white: page 7", "Not printed: pages 4-6",
-    "1 copy, one side", "Total: Rs 62", "Is this right?"].join("\n"));
+    "1 copy, one side", "Total: ₹62", "Is this right?"].join("\n"));
   assert.deepEqual(titles(chat.last()), confirm);
+  assert.deepEqual(chat.last().choice, {
+    file: "Lab record.pdf", pageCount: 10, colour: "1-3,8-10", bw: "7", open: "", copies: 1, twoSided: false,
+    price: { bwCount: 1, colourCount: 6, bw: 200, colour: 6000, total: 6200 },
+  });
   assert.equal(chat.orders().length, 0);
-  assert.match(chat.tap("Yes, correct").text, /order #1\.\nHow will you pay Rs 62/);
+  assert.match(chat.tap("Yes, correct").text, /order #1\.\nHow will you pay ₹62/);
   const [order] = chat.orders();
   assert.deepEqual([order!.pages, order!.colour_pages, order!.total, order!.state], ["1-3,7-10", "1-3,8-10", 6200, "waiting"]);
   assert.equal(chat.shop.claimJob(), null);
@@ -52,46 +56,46 @@ test("the owner's example message", () => {
 
 test("a file without a message gets the three choices with prices", () => {
   const chat = begin();
-  assert.equal(chat.last().text, "Lab record.pdf has 10 pages.\nPages 3, 7 and 8 have colour.\nAll black and white: Rs 20\nAll colour: Rs 100\nOr choose Customize.".replace("3, 7 and 8", "3 and 7-8"));
+  assert.equal(chat.last().text, "Lab record.pdf has 10 pages.\nPages 3, 7 and 8 have colour.\nAll black and white: ₹20\nAll colour: ₹100\nOr choose Customize.".replace("3, 7 and 8", "3 and 7-8"));
   assert.deepEqual(titles(chat.last()), ["All black and white", "All colour", "Customize"]);
 });
 
 test("every button path", () => {
-  assert.match(begin().tap("All black and white").text, /Black and white: pages 1-10\n.*\nTotal: Rs 20/);
-  assert.match(begin().tap("All colour").text, /Colour: pages 1-10\n.*\nTotal: Rs 100/);
+  assert.match(begin().tap("All black and white").text, /Black and white: pages 1-10\n.*\nTotal: ₹20/);
+  assert.match(begin().tap("All colour").text, /Colour: pages 1-10\n.*\nTotal: ₹100/);
   const chat = begin();
-  assert.match(chat.tap("Customize").text, /Colour pages only: pages 3 and 7-8.*Rs 44/);
+  assert.match(chat.tap("Customize").text, /Colour pages only: pages 3 and 7-8.*₹44/);
   assert.deepEqual(titles(chat.last()), ["Colour pages only", "Type my choice"]);
-  assert.match(chat.tap("Colour pages only").text, /Colour: pages 3 and 7-8\n[^]*Total: Rs 44/);
+  assert.match(chat.tap("Colour pages only").text, /Colour: pages 3 and 7-8\n[^]*Total: ₹44/);
   assert.match(chat.tap("Change").text, /What should I change/);
-  assert.match(chat.say("page 4 colour").text, /Colour: pages 3-4 and 7-8\n[^]*Total: Rs 52/);
+  assert.match(chat.say("page 4 colour").text, /Colour: pages 3-4 and 7-8\n[^]*Total: ₹52/);
   assert.match(chat.tap("Cancel").text, /Nothing will be printed/);
   assert.equal(chat.orders().length, 0);
   const typed = begin();
   typed.tap("Customize");
   assert.match(typed.tap("Type my choice").text, /for example/);
-  assert.match(typed.say("1-3 colour, rest black, 2 copies").text, /2 copies, one side\nTotal: Rs 88/);
+  assert.match(typed.say("1-3 colour, rest black, 2 copies").text, /2 copies, one side\nTotal: ₹88/);
 });
 
 test("typing works instead of every button", () => {
   const chat = begin();
   chat.say("customise");
-  assert.match(chat.say("colour pages only").text, /Total: Rs 44/);
+  assert.match(chat.say("colour pages only").text, /Total: ₹44/);
   chat.say("change");
-  assert.match(chat.say("3 copies").text, /3 copies[^]*Rs 132/);
+  assert.match(chat.say("3 copies").text, /3 copies[^]*₹132/);
   chat.say("haan");
-  assert.match(chat.say("i will pay cash").text, /pay Rs 132 at the counter/);
+  assert.match(chat.say("i will pay cash").text, /pay ₹132 at the counter/);
   assert.equal(chat.orders()[0]!.pay_by, "counter");
-  assert.match(begin().say("all black and white").text, /Total: Rs 20/);
-  assert.match(begin().say("bw").text, /Total: Rs 20/);
-  assert.match(begin().say("only colour pages").text, /Total: Rs 44/);
+  assert.match(begin().say("all black and white").text, /Total: ₹20/);
+  assert.match(begin().say("bw").text, /Total: ₹20/);
+  assert.match(begin().say("only colour pages").text, /Total: ₹44/);
 });
 
 test("no colour named: keeps the pages and copies, and asks only about colour", () => {
   const chat = begin({ text: "pages 1 to 5, 2 copies" });
-  assert.match(chat.last().text, /You chose pages 1-5, 2 copies\.\nPage 3 has colour\.\nAll black and white: Rs 20\nAll colour: Rs 100/);
+  assert.match(chat.last().text, /You chose pages 1-5, 2 copies\.\nPage 3 has colour\.\nAll black and white: ₹20\nAll colour: ₹100/);
   chat.tap("Customize");
-  assert.match(chat.tap("Colour pages only").text, /Colour: page 3\nBlack and white: pages 1-2 and 4-5\nNot printed: pages 6-10\n2 copies, one side\nTotal: Rs 36/);
+  assert.match(chat.tap("Colour pages only").text, /Colour: page 3\nBlack and white: pages 1-2 and 4-5\nNot printed: pages 6-10\n2 copies, one side\nTotal: ₹36/);
 });
 
 test("files with no colour, only colour, or not checked", () => {
@@ -106,13 +110,27 @@ test("files with no colour, only colour, or not checked", () => {
 });
 
 const wanted = "print me all the pages and front page should be coloured";
-const wantedReply = "Colour: page 1\nBlack and white: pages 2-10\n1 copy, one side\nTotal: Rs 28\nIs this right?";
+const wantedReply = "Colour: page 1\nBlack and white: pages 2-10\n1 copy, one side\nTotal: ₹28\nIs this right?";
 
 test("all pages with the front page in colour, sent after the file", () => {
   const chat = begin();
   assert.equal(chat.say(wanted).text, wantedReply);
   chat.tap("Yes, correct");
   assert.deepEqual([chat.orders()[0]!.pages, chat.orders()[0]!.colour_pages, chat.orders()[0]!.total], ["1-10", "1", 2800]);
+});
+
+test("what the shop understood follows the chat", () => {
+  const chat = begin();
+  assert.deepEqual([chat.last().choice!.open, chat.last().choice!.price], ["1-10", null]);
+  chat.say("2 copies");
+  chat.say("front page colour");
+  assert.deepEqual([chat.last().choice!.colour, chat.last().choice!.open, chat.last().choice!.copies, chat.last().choice!.price], ["1", "2-10", 2, null]);
+  chat.tap("Black and white");
+  const price = { bwCount: 18, colourCount: 2, bw: 3600, colour: 2000, total: 5600 };
+  assert.deepEqual(chat.last().choice!.price, price);
+  chat.tap("Yes, correct");
+  chat.shop.saveSettings({ ...settings, bwPrice: 9 });
+  assert.deepEqual(chat.tap("UPI QR").choice!.price, price); // the order keeps its price
 });
 
 test("the same choice in two or three messages", () => {
@@ -128,7 +146,7 @@ test("the same choice in two or three messages", () => {
   const copies = begin();
   copies.say("2 copies");
   copies.say("print everything");
-  assert.match(copies.say("first and last page colour").text, /Colour: pages 1 and 10\nBlack and white: pages 2-9\n2 copies, one side\nTotal: Rs 72/);
+  assert.match(copies.say("first and last page colour").text, /Colour: pages 1 and 10\nBlack and white: pages 2-9\n2 copies, one side\nTotal: ₹72/);
   const black = begin({ text: "print all pages" });
   assert.match(black.say("last page black").text, /What about pages 1-9/);
 });
@@ -138,8 +156,8 @@ test("front page colour alone asks about the other pages", () => {
   assert.equal(chat.say("front page colour").text, "Colour: page 1\nWhat about pages 2-10?");
   assert.deepEqual(titles(chat.last()), ["Colour", "Black and white", "Not printed"]);
   assert.match(chat.say("last page also in colour").text, /Colour: pages 1 and 10\nWhat about pages 2-9/);
-  assert.match(chat.tap("Not printed").text, /Colour: pages 1 and 10\nNot printed: pages 2-9[^]*Rs 20/);
-  assert.match(begin({ pages: 1, found: "" }).say("front page colour").text, /Colour: page 1\n1 copy[^]*Rs 10/);
+  assert.match(chat.tap("Not printed").text, /Colour: pages 1 and 10\nNot printed: pages 2-9[^]*₹20/);
+  assert.match(begin({ pages: 1, found: "" }).say("front page colour").text, /Colour: page 1\n1 copy[^]*₹10/);
 });
 
 test("messages before the file, or while it is read, are kept", () => {
@@ -164,7 +182,7 @@ test("messages before the file, or while it is read, are kept", () => {
 
   const cancelled = open("all colour");
   assert.match(send(cancelled.id, { text: "cancel" }), /^Cancelled/);
-  assert.match(send(cancelled.id, { fileId: file() }), /All black and white: Rs 20/);
+  assert.match(send(cancelled.id, { fileId: file() }), /All black and white: ₹20/);
 
   const unclear = open("urgent");
   assert.match(send(unclear.id, { fileId: file() }), /did not understand "urgent"/);
@@ -181,7 +199,7 @@ test("old and double taps change nothing", () => {
   const chat = begin();
   const old = chat.last().buttons;
   chat.tap("All black and white");
-  assert.match(chat.send({ button: old[1]!.id }).text, /earlier message[^]*Total: Rs 20/);
+  assert.match(chat.send({ button: old[1]!.id }).text, /earlier message[^]*Total: ₹20/);
   const yes = chat.last().buttons[0]!.id;
   chat.send({ button: yes });
   assert.match(chat.send({ button: yes }).text, /earlier message[^]*How will you pay/);
@@ -223,7 +241,7 @@ test("mistakes get an explanation and lose nothing", () => {
   const chat = begin({ text: "1-3 colour" });
   assert.match(chat.say("4-12 black").text, /no page 12/);
   assert.match(chat.say("please make it nice").text, /did not understand "nice"/);
-  assert.match(chat.say("yes").text, /How will you pay Rs 30/);
+  assert.match(chat.say("yes").text, /How will you pay ₹30/);
 });
 
 test("both sides only where the printer can", () => {
@@ -247,7 +265,7 @@ test("trusted student: prints first only at the counter and within the limit", (
     assert.equal(chat.orders()[0]!.state, "waiting"); // not before the payment choice
     return [chat.tap(pay).text, chat.orders()[0]!.state] as const;
   };
-  assert.deepEqual(run("all colour", "Pay at counter"), ["We are printing order #1 now. Pay Rs 100 when you collect it.", "printing"]);
+  assert.deepEqual(run("all colour", "Pay at counter"), ["We are printing order #1 now. Pay ₹100 when you collect it.", "printing"]);
   assert.equal(run("all colour", "UPI QR")[1], "waiting");
   assert.equal(run("all colour 2 copies", "Pay at counter")[1], "waiting");
 });
@@ -270,9 +288,9 @@ test("cancel after ordering works only before payment", () => {
 test("a price change before yes is shown first", () => {
   const chat = begin({ text: "all bw" });
   chat.shop.saveSettings({ ...settings, bwPrice: 3 });
-  assert.match(chat.tap("Yes, correct").text, /changed its prices[^]*Rs 30/);
+  assert.match(chat.tap("Yes, correct").text, /changed its prices[^]*₹30/);
   assert.equal(chat.orders().length, 0);
-  assert.match(chat.tap("Yes, correct").text, /pay Rs 30/);
+  assert.match(chat.tap("Yes, correct").text, /pay ₹30/);
 });
 
 test("QR is shown only if the shop has one", () => {

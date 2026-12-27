@@ -1,12 +1,26 @@
 const $ = (selector) => document.querySelector(selector);
 const money = (paise) => "₹" + (paise / 100).toLocaleString("en-IN", { maximumFractionDigits: 2, minimumFractionDigits: paise % 100 ? 2 : 0 });
+const count = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+const clock = (time) => new Date(time).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+const isToday = (time) => new Date(time).toDateString() === new Date().toDateString();
+const when = (time) => `${isToday(time) ? "" : `${new Date(time).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}, `}${clock(time)}`;
+const capital = (text) => text && text[0].toUpperCase() + text.slice(1);
+const sentence = (text) => capital(text).replace(/\.?$/, ".");
 
 /** Builds an element. Text is always set as text, never as HTML. */
 function h(tag, props = {}, ...children) {
   const element = Object.assign(document.createElement(tag), props);
-  element.append(...children.filter((child) => child !== null && child !== undefined && child !== false));
+  element.append(...children.filter((child) => child !== null && child !== undefined && child !== false && child !== ""));
   return element;
 }
+function icon(name) {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("aria-hidden", "true");
+  svg.append(document.createElementNS("http://www.w3.org/2000/svg", "use"));
+  svg.firstChild.setAttribute("href", `#${name}`);
+  return svg;
+}
+const button = (label, onclick, className = "") => h("button", { type: "button", textContent: label, onclick, className });
 
 async function api(method, path, body, headers = {}) {
   const isJson = body !== undefined && !(body instanceof Blob);
@@ -18,94 +32,385 @@ async function api(method, path, body, headers = {}) {
   if (!response.ok) throw new Error(result.error ?? "Something went wrong. Try again");
   return result;
 }
+const upload = (file) => api("POST", "/api/files", file, { "x-file-name": encodeURIComponent(file.name), "content-type": "application/octet-stream" });
+
+// ---- Pages and sheets ----
+
+function pageSet(text, max = Infinity) {
+  const pages = new Set();
+  for (const part of text.split(",")) {
+    const match = /^\s*(\d+)\s*(?:-\s*(\d+)\s*)?$/.exec(part);
+    if (match) for (let p = +match[1]; p <= Math.min(+(match[2] ?? match[1]), max); p++) pages.add(p);
+  }
+  return pages;
+}
+const spaced = (pages) => pages.replaceAll(",", ", ");
+
+/** One small sheet for each page, with ink on the colour ones. "open" pages are not decided yet. */
+function sheets(pages, colour, { open = "", big = false, max = 8 } = {}) {
+  const all = [...pageSet([pages, open].filter(Boolean).join(","))].sort((a, b) => a - b), ink = pageSet(colour), unknown = pageSet(open);
+  const row = h("div", { className: big ? "sheets big" : "sheets" });
+  row.setAttribute("role", "img");
+  row.setAttribute("aria-label", `${count(all.length, "page")}, ${colour ? `colour: ${spaced(colour)}` : "none in colour"}`);
+  const shown = all.length <= max + 1 ? all : all.slice(0, max); // one sheet more is shorter than "+1"
+  row.append(...shown.map((page) => h("i", { className: unknown.has(page) ? "unknown" : ink.has(page) ? "ink" : "" })));
+  if (shown.length < all.length) row.append(h("span", { textContent: `+${all.length - shown.length}` }));
+  return row;
+}
+function pageWords(o) {
+  const pages = pageSet(o.pages).size, colour = pageSet(o.colour_pages).size;
+  return [`${count(pages, "page")}${colour === pages ? " in colour" : ""}`, colour > 0 && colour < pages && `${colour} in colour`,
+    o.copies > 1 && `${o.copies} copies`, o.two_sided && "both sides"].filter(Boolean).join(", ");
+}
+/** Lines with a label on the left and a value on the right. */
+const rows = (...list) => h("dl", { className: "rows" }, ...list.filter((row) => row && row[1]).map(([label, value, className = ""]) =>
+  h("div", { className }, h("dt", { textContent: label }), h("dd", { textContent: value }))));
+const bwRow = (n, price) => n > 0 && [count(n, "black-and-white page"), money(price)];
+const colourRow = (n, price) => n > 0 && [count(n, "colour page"), money(price)];
+const copiesRow = (copies, twoSided) => ["Copies", `${copies}, ${twoSided ? "both sides" : "one side"}`];
+
+// ---- State ----
 
 let data = null;
 let lastText = "";
-let actionError = "";
+let offline = "";
+let openId = null; // the order at the side
+let showCompleted = false;
+let shownLane = "waiting";
+const busy = new Set();
+
+const lanes = [
+  { key: "waiting", title: "Waiting for payment", states: ["waiting"], empty: "No one is waiting to pay. Press “Add an order” when a student brings a file." },
+  { key: "printing", title: "Printing", states: ["hold", "printing"], empty: "Nothing is printing. Orders come here when you mark them paid." },
+  { key: "ready", title: "Ready to collect", states: ["ready"], empty: "Nothing to collect. Printed orders wait here for the student." },
+];
 
 async function refresh() {
   try {
     const fresh = await api("GET", "/api/overview");
     const text = JSON.stringify(fresh);
     data = fresh;
+    offline = "";
     // Redraw only after a change, so a button never moves under the mouse.
     if (text !== lastText) { lastText = text; draw(); }
-    showNotice();
-  } catch (error) { showNotice(error.message); }
+  } catch (error) { offline = error.message; }
+  showNotice();
 }
 
-function showNotice(offline) {
-  let message = offline || actionError, bad = true;
-  if (!message && !data.agent.connected) message = "The print program is not running, so nothing will print. Run start.ps1.";
-  if (!message && (!data.settings.bw_printer || !data.settings.colour_printer)) message = "Choose the printers in Settings.";
-  if (!message && data.agent.testMode) { message = "Test mode: finished pages are saved to a folder. No paper is used."; bad = false; }
-  const notice = $("#notice");
-  notice.hidden = !message;
-  notice.className = bad ? "bad" : "";
-  if (notice.textContent !== message) notice.textContent = message;
+let noticeText = "";
+/** One problem at a time, the most serious first, with what to do. */
+function showNotice() {
+  let text = "", go = null;
+  const held = data ? data.orders.filter((o) => o.state === "hold") : [];
+  if (offline) text = offline;
+  else if (!data.agent.connected) text = "The print program is not running, so nothing will print. Run start.ps1.";
+  else if (held.length && $("#view-orders").hidden) {
+    text = held.length === 1 ? `Order ${held[0].id} is on hold.` : `${held.length} orders are on hold.`;
+    go = button("Show orders", () => { location.hash = "orders"; });
+  }
+  if (text === noticeText) return;
+  noticeText = text;
+  $("#notice").hidden = !text;
+  $("#notice").replaceChildren(...(text ? [icon("i-warning"), h("span", { textContent: text }), ...(go ? [go] : [])] : []));
 }
 
+let toastTimer;
+function toast(text) {
+  $("#toast").hidden = false;
+  $("#toast").textContent = text;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { $("#toast").hidden = true; }, 6000);
+}
+
+/** Makes the list match the items. Unchanged elements stay, so scroll and focus stay too. */
+function sync(list, items, build) {
+  const old = new Map([...list.children].map((element) => [element.key, element]));
+  const wanted = items.map((item) => {
+    const before = old.get(item.id), text = JSON.stringify(item);
+    if (before?.text === text) return before;
+    const focused = before?.contains(document.activeElement) ? document.activeElement.className : null;
+    const element = Object.assign(build(item), { key: item.id, text });
+    if (before) {
+      before.replaceWith(element);
+      if (focused !== null) [...element.querySelectorAll("button")].find((b) => b.className === focused)?.focus();
+    }
+    return element;
+  });
+  for (const element of [...list.children]) if (!wanted.includes(element)) element.remove();
+  wanted.forEach((element, i) => { if (list.children[i] !== element) list.insertBefore(element, list.children[i] ?? null); });
+}
+
+// ---- Orders ----
+
+const searchText = () => $("#search").value.trim().toLowerCase();
+const matches = (o, text) => !text || [`#${o.id}`, `order ${o.id}`, o.customer, o.phone, o.file_name].some((v) => v.toLowerCase().includes(text));
+
+for (const lane of lanes) {
+  lane.count = h("span");
+  lane.list = h("div", { className: "lane-list", tabIndex: -1 });
+  lane.none = h("p", { className: "empty" });
+  lane.tab = h("button", { type: "button", onclick: () => { shownLane = lane.key; showLane(); } }, lane.title, h("span"));
+  lane.section = h("section", { className: `lane ${lane.key}` }, h("h2", {}, h("i"), lane.title, lane.count), lane.list);
+  lane.section.setAttribute("aria-label", lane.title);
+}
+$("#lanes").append(...lanes.map((lane) => lane.section));
+$("#lane-tabs").append(...lanes.map((lane) => lane.tab));
+function showLane() {
+  for (const lane of lanes) {
+    lane.section.classList.toggle("shown", lane.key === shownLane);
+    lane.tab.setAttribute("aria-pressed", lane.key === shownLane);
+  }
+}
+showLane();
+lanes[0].list.append(h("p", { className: "empty", textContent: "Loading orders…" }));
+
+let earlier = null; // where each order was, to show which one has just moved
 function draw() {
-  const { orders, today, settings } = data;
+  const { orders, today, settings, agent } = data;
   document.title = $("#shop-name").textContent = settings.name;
   $("#numbers").replaceChildren(...[
-    ["Received today", money(today.received)], ["Orders today", today.orders],
-    ["Not paid yet", money(today.unpaid)], ["Pages printed today", today.printed],
-  ].map(([label, value]) => h("div", {}, label, h("strong", { textContent: value }))));
+    [money(today.received), "received today"], [today.orders, "orders today"], [money(today.unpaid), "not paid yet"], [today.printed, "pages printed"],
+  ].map(([value, label]) => h("div", {}, h("dt", { textContent: label }), h("dd", { textContent: value }))));
+  $("#printer-state").replaceChildren(
+    h("div", { className: agent.connected ? "" : "off" }, icon(agent.connected ? "i-printer" : "i-warning"), agent.connected ? "Printing is connected" : "Printing is not connected"),
+    agent.testMode ? h("p", { textContent: "Test mode: finished pages are saved to a folder. No paper is used." }) : "");
 
-  const words = $("#search").value.trim().toLowerCase();
-  const found = orders.filter((o) => !words || [`#${o.id}`, o.customer, o.phone, o.file_name].some((v) => v.toLowerCase().includes(words)));
-  $("#columns").replaceChildren(...[
-    ["Waiting for payment", ["waiting"]], ["Printing", ["hold", "printing"]],
-    ["Ready to collect", ["ready"]], ["Completed today", ["completed"]],
-  ].map(([title, states]) => {
-    const list = found.filter((o) => states.includes(o.state));
-    if (states[0] === "completed") list.reverse(); // newest first
-    return h("section", {}, h("h2", { textContent: `${title} (${list.length})` }),
-      ...(list.length ? list.map(card) : [h("p", { className: "empty", textContent: words ? "Nothing found" : "No orders" })]));
-  }));
+  const text = searchText(), now = new Map();
+  for (const lane of lanes) {
+    const all = orders.filter((o) => lane.states.includes(o.state));
+    // Problems come first, and then the oldest.
+    const list = all.filter((o) => matches(o, text)).sort((a, b) => (b.state === "hold") - (a.state === "hold") || a.id - b.id);
+    for (const o of all) now.set(o.id, lane.key);
+    lane.count.textContent = lane.tab.lastChild.textContent = text ? `${list.length} of ${all.length}` : all.length;
+    lane.none.remove();
+    sync(lane.list, list, card);
+    if (!list.length) { lane.none.textContent = text && all.length ? "No order here matches your search." : lane.empty; lane.list.append(lane.none); }
+    if (earlier) for (const element of lane.list.children) if (element.key && earlier.get(element.key) !== lane.key) element.classList.add("moved");
+  }
+  earlier = now;
+  drawCompleted();
+  drawPanel();
+  markOpen();
+  drawSetup();
+  fillPrinters();
 }
+
+/** What can be done with an order: one main action, and the others. */
+function actions(o) {
+  const cancel = { label: "Cancel", run: () => askFirst(`Cancel order ${o.id}?`, `${o.customer}, ${o.file_name}.${o.paid_at ? ` ${money(o.total)} was paid. Give it back to the student.` : ""}`, "Cancel order", () => act(o, "cancel", {}, `Cancelled: order ${o.id}`)) };
+  const again = { label: "Print again", run: () => askFirst(`Print order ${o.id} again?`, "It uses paper again.", "Print again", () => act(o, "print-again", {}, `Printing again: order ${o.id}`), false) };
+  const paid = { label: "Mark paid and print", run: () => act(o, "paid", {}, data.agent.connected ? `Paid and printing: ${o.customer}, order ${o.id}` : `Paid: order ${o.id}. It prints when the print program is running.`) };
+  const qr = data.settings.qr_type && { label: "Show QR", run: () => showQr(o, paid) };
+  return {
+    waiting: { main: paid, others: [qr, cancel] },
+    printing: { others: o.at_printer ? [] : [cancel] },
+    hold: { main: { label: "Print again", run: () => act(o, "print-again", {}, `Printing again: order ${o.id}`) }, others: [cancel] },
+    ready: {
+      main: o.paid_at ? { label: "Handed over", run: () => act(o, "handed-over", {}, `Handed over: order ${o.id}`) }
+        : { label: `${money(o.total)} paid and handed over`, run: () => act(o, "handed-over", { paid: true }, `Paid and handed over: order ${o.id}`) },
+      others: [again],
+    },
+    completed: { others: [] },
+  }[o.state];
+}
+
+async function act(o, action, body, done) {
+  if (busy.has(o.id)) return;
+  busy.add(o.id);
+  try {
+    await api("POST", `/api/orders/${o.id}/${action}`, body);
+    toast(done);
+  } catch (error) { toast(error.message); }
+  busy.delete(o.id);
+  await refresh();
+}
+
+/** What the shop should know about this order now, or null. */
+function stateLine(o) {
+  if (o.state === "hold") return h("p", { className: "state held", textContent: `On hold. ${sentence(o.problem)}` });
+  // An order with any colour page is printed on the colour printer.
+  if (o.state === "printing") return h("p", { className: "state now", textContent: o.at_printer ? `Printing on the ${o.colour_pages ? "colour" : "black-and-white"} printer` : "Waiting for the printer" });
+  if (o.state === "ready" && !o.paid_at) return h("p", { className: "state", textContent: "Not paid yet" });
+  return null;
+}
+function placed(o) {
+  const pay = o.state === "waiting" ? { upi: "UPI", counter: "at the counter" }[o.pay_by] : o.paid_at ? "paid" : o.trusted ? "trusted" : "";
+  return `Order ${o.id} ${isToday(o.created_at) ? "at" : "on"} ${when(o.created_at)}${pay ? `, ${pay}` : ""}`;
+}
+const fileName = (o) => (o.file_deleted ? "File deleted" : o.file_name);
 
 function card(o) {
-  const act = (label, action, options = {}) => h("button", {
-    textContent: label, className: options.main ? "main" : "",
-    onclick: async (event) => {
-      if (options.ask && !confirm(options.ask)) return;
-      event.target.disabled = true;
-      actionError = "";
-      try { await api("POST", `/api/orders/${o.id}/${action}`, options.body ?? {}); }
-      catch (error) { actionError = error.message; event.target.disabled = false; }
-      await refresh();
-    },
-  });
-  const cancel = act("Cancel", "cancel", { ask: `Cancel order #${o.id}?${o.paid_at ? ` ${money(o.total)} was paid. Give it back to the student.` : ""}` });
-  const buttons = {
-    waiting: [act("Mark paid and print", "paid", { main: true }),
-      data.settings.qr_type && h("button", { textContent: "Show QR", onclick: () => showQr(o) }), cancel],
-    printing: o.at_printer ? [] : [cancel],
-    hold: [act("Print again", "print-again", { main: true }), cancel],
-    ready: [o.paid_at ? act("Handed over", "handed-over", { main: true })
-      : act(`${money(o.total)} paid and handed over`, "handed-over", { main: true, body: { paid: true } }),
-      act("Print again", "print-again", { ask: `Print order #${o.id} again? It uses paper again.` })],
-    completed: [],
-  }[o.state];
-  return h("article", { className: o.state === "hold" ? "order held" : "order" },
-    h("p", { className: "top" }, h("span", { textContent: `#${o.id} ${o.customer}` }), h("span", { textContent: money(o.total) })),
-    o.phone && h("p", { className: "detail", textContent: o.phone }),
-    h("p", { className: "detail", textContent: o.file_deleted ? "File deleted" : o.file_name }),
-    h("p", { className: "detail", textContent: `Pages ${o.pages}${o.colour_pages ? `, colour ${o.colour_pages}` : ", black and white"}, ${o.copies} ${o.copies === 1 ? "copy" : "copies"}, ${o.two_sided ? "both sides" : "one side"}` }),
-    h("p", { className: "detail", textContent: o.paid_at ? "Paid" : `Not paid${o.pay_by ? `, wants to pay ${o.pay_by === "upi" ? "by UPI" : "at the counter"}` : ""}` }),
-    o.state === "hold" && h("p", { className: "problem", textContent: `On hold: ${o.problem}` }),
-    buttons.some(Boolean) && h("div", { className: "actions" }, ...buttons));
+  const { main, others } = actions(o), more = others.filter(Boolean);
+  const moreButton = more.length > 0 && h("button", { type: "button", className: main ? "icon" : "icon alone", title: "More actions", onclick: (event) => showMenu(event.currentTarget, more) }, icon("i-more"));
+  if (moreButton) moreButton.setAttribute("aria-label", `More actions for order ${o.id}`);
+  return h("article", { className: "order" },
+    h("div", { className: "who" }, h("button", { type: "button", className: "name", textContent: o.customer, title: o.customer, onclick: () => openPanel(o.id) }), h("strong", { textContent: money(o.total) })),
+    h("div", { className: "meta" }, h("p", { className: "cut", textContent: placed(o) }), h("p", { className: "cut", textContent: fileName(o), title: fileName(o) })),
+    h("div", { className: "pages" }, sheets(o.pages, o.colour_pages), h("span", { textContent: pageWords(o) })),
+    stateLine(o),
+    (main || moreButton) && h("div", { className: "do" }, main && button(main.label, main.run, "main"), moreButton));
 }
 
-function showQr(o) {
-  $("#qr-title").textContent = `Order #${o.id}: pay ${money(o.total)}`;
+const menu = $("#menu");
+function showMenu(from, items) {
+  menu.replaceChildren(...items.map((item) => {
+    const row = button(item.label, () => { menu.hidePopover(); item.run(); });
+    row.setAttribute("role", "menuitem");
+    return row;
+  }));
+  menu.showPopover();
+  const at = from.getBoundingClientRect();
+  menu.style.left = `${Math.max(8, at.right - menu.offsetWidth)}px`;
+  menu.style.top = `${at.bottom + 4 + menu.offsetHeight > innerHeight ? at.top - menu.offsetHeight - 4 : at.bottom + 4}px`;
+  menu.firstChild.focus();
+}
+menu.onkeydown = (event) => {
+  const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+  if (!step) return;
+  event.preventDefault();
+  const all = [...menu.children];
+  all[(all.indexOf(document.activeElement) + step + all.length) % all.length].focus();
+};
+
+function askFirst(title, text, yes, run, danger = true) {
+  $("#ask-title").textContent = title;
+  $("#ask-text").textContent = text;
+  $("#ask-no").textContent = danger ? "Keep the order" : "Close";
+  $("#ask-yes").textContent = yes;
+  $("#ask-yes").className = danger ? "danger" : "main";
+  $("#ask-yes").onclick = () => { $("#ask-dialog").close(); run(); };
+  $("#ask-dialog").showModal();
+}
+
+function showQr(o, paid) {
+  $("#qr-title").textContent = `Order ${o.id}: pay ${money(o.total)}`;
   $("#qr-big").src = `/api/qr?${Date.now()}`;
+  $("#qr-paid").onclick = () => { $("#qr-dialog").close(); paid.run(); };
   $("#qr-dialog").showModal();
 }
 
+// ---- One order at the side ----
+
+let panelText = "", panelPages = "";
+const openable = () => [...lanes.flatMap((lane) => [...lane.list.children]), ...document.querySelectorAll("#completed tbody tr")];
+function markOpen() { for (const element of openable()) element.classList.toggle("open", !!element.key && element.key === openId); }
+
+function openPanel(id) {
+  openId = id;
+  panelText = "";
+  drawPanel();
+  markOpen();
+  $("#panel .scroll").scrollTop = 0;
+  openable().find((element) => element.key === id)?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  $("#panel-close").focus({ preventScroll: true });
+}
+function closePanel() {
+  if (openId === null) return;
+  const inside = $("#panel").contains(document.activeElement), last = openId;
+  openId = null;
+  $("#panel").hidden = true;
+  markOpen();
+  if (inside) openable().find((element) => element.key === last)?.querySelector(".name").focus();
+}
+
+function drawPanel() {
+  if (openId === null) return;
+  const o = data.orders.find((order) => order.id === openId);
+  if (!o) return closePanel(); // cancelled, or from an earlier day
+  const text = JSON.stringify([o, data.settings.qr_type]);
+  if (text === panelText) return;
+  panelText = text;
+  $("#panel").hidden = false;
+  $("#panel-head").replaceChildren(h("h2", { id: "panel-name", textContent: o.customer }), h("p", { className: "soft", textContent: `Order ${o.id} ${isToday(o.created_at) ? "at" : "on"} ${when(o.created_at)}` }));
+  const cash = o.pay_by === "counter";
+  $("#panel-facts").replaceChildren(...[
+    rows(bwRow(o.bw_count, o.bw_count * o.bw_price), colourRow(o.colour_count, o.colour_count * o.colour_price), copiesRow(o.copies, o.two_sided),
+      ["Pages", spaced(o.pages)],
+      o.paid_at ? ["Paid", `at ${when(o.paid_at)}`] : ["Paying by", { upi: "UPI QR", counter: "At the counter" }[o.pay_by] ?? "Not paid yet"],
+      o.trusted && ["Student", "Trusted, can pay at collection"], ["Phone", o.phone], o.closed_at && ["Handed over", `at ${when(o.closed_at)}`],
+      ["Total", money(o.total), "total"]),
+    stateLine(o),
+    o.state === "waiting" && h("p", { textContent: cash ? `Take ${money(o.total)} at the counter before you print.` : `Check that ${money(o.total)} has arrived in your UPI app before you print.` }),
+  ].filter(Boolean));
+  // The page pictures are drawn once, so the scroll position stays.
+  const key = [o.id, o.file_deleted].join();
+  if (key !== panelPages) {
+    panelPages = key;
+    const ink = pageSet(o.colour_pages);
+    const thumb = (page) => {
+      const isInk = ink.has(page), src = `/api/files/${o.file_id}/pages/${page}`, words = `Page ${page}, ${isInk ? "colour" : "black and white"}`;
+      const picture = h("button", { type: "button", className: isInk ? "ink" : "bw", title: `${words}. Click to see it larger.`, onclick: () => showPage(words, src, isInk) },
+        h("span", {}, h("img", { loading: "lazy", alt: "", src }), isInk && h("b", { className: "ink-strip" })), isInk ? `${page}, colour` : String(page));
+      picture.setAttribute("aria-label", words);
+      return picture;
+    };
+    $("#panel-pages").replaceChildren(h("h3", { textContent: fileName(o) }), o.file_deleted
+      ? h("p", { className: "soft", textContent: "Files are deleted a day after the order is finished, so there are no page pictures." })
+      : h("div", { className: "thumbs" }, ...[...pageSet(o.pages)].map(thumb)));
+  }
+  const { main, others } = actions(o);
+  $("#panel-actions").replaceChildren(...(main ? [button(main.label, main.run, "main")] : []), ...others.filter(Boolean).map((item) => button(item.label, item.run)));
+}
+function showPage(title, src, isInk) {
+  $("#page-title").textContent = title;
+  $("#page-big").src = src;
+  $("#page-dialog").classList.toggle("bw", !isInk);
+  $("#page-dialog").showModal();
+}
+$("#panel-close").onclick = closePanel;
+addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && !$("dialog[open]") && !menu.matches(":popover-open")) closePanel();
+});
+
+// ---- Completed orders ----
+
+function drawCompleted() {
+  const text = searchText();
+  const all = data.orders.filter((o) => o.state === "completed");
+  const list = all.filter((o) => matches(o, text)).sort((a, b) => b.closed_at - a.closed_at);
+  $("#show-completed").textContent = showCompleted ? "Back to orders" : `Show ${count(all.length, "completed order")}`;
+  $("#completed-bar").hidden = !showCompleted && !all.length;
+  $("#completed").hidden = !showCompleted;
+  $("#lanes").hidden = $("#lane-tabs").hidden = showCompleted;
+  const box = $("#completed"), title = h("h2", { textContent: `Completed today ${text ? `(${list.length} of ${all.length})` : ""}` });
+  if (!list.length) return box.replaceChildren(title, h("p", { className: "empty", textContent: all.length ? "No completed order matches your search." : "Nothing is completed yet today. Orders come here when you press “Handed over”." }));
+  let body = box.querySelector("tbody");
+  if (!body) {
+    body = h("tbody");
+    const th = (label, className = "") => h("th", { scope: "col", textContent: label, className });
+    box.replaceChildren(title, h("table", {}, h("thead", {}, h("tr", {}, th("Order", "w-num"), th("Student"), th("File", "col-file"), th("Pages", "w-pages"), th("Collected", "w-time"), th("Amount", "w-money num"))), body));
+  } else box.firstChild.replaceWith(title);
+  sync(body, list, (o) => h("tr", { onclick: () => { if (openId !== o.id) openPanel(o.id); } },
+    h("td", { textContent: o.id }),
+    h("td", {}, h("button", { type: "button", className: "name", textContent: o.customer, title: o.customer })),
+    h("td", { className: "cut col-file", textContent: fileName(o), title: fileName(o) }),
+    h("td", { className: "w-pages" }, sheets(o.pages, o.colour_pages)),
+    h("td", { className: "w-time", textContent: clock(o.closed_at) }),
+    h("td", { className: "num", textContent: money(o.total) })));
+}
+$("#show-completed").onclick = () => { showCompleted = !showCompleted; closePanel(); drawCompleted(); };
+
+// ---- First steps ----
+
+const noQrKey = "no-qr-needed";
+function drawSetup() {
+  const { settings } = data, box = $("#setup");
+  const steps = [
+    { done: !!(settings.bw_printer && settings.colour_printer), text: "Choose the printers", help: "Orders cannot print before this.", go: ["Choose printers", "printers"] },
+    { done: !!settings.qr_type || !!localStorage.getItem(noQrKey), text: "Add your UPI QR", help: "Students scan it to pay you.", go: ["Add QR", "qr"], skip: true },
+  ];
+  box.hidden = steps.every((step) => step.done);
+  const key = steps.map((step) => step.done).join();
+  if (box.hidden || box.key === key) return;
+  box.key = key;
+  box.replaceChildren(...steps.filter((step) => !step.done).map((step) => h("li", {},
+    h("p", {}, h("strong", { textContent: step.text }), `. ${step.help}`),
+    step.skip && button("I only take cash", () => { localStorage.setItem(noQrKey, "1"); drawSetup(); }),
+    button(step.go[0], () => { location.hash = `settings-${step.go[1]}`; }, "main"))));
+}
+
 // ---- Add an order ----
+
 const orderForm = $("#order-form");
 let file = null;
 let uploadNumber = 0;
@@ -118,46 +423,47 @@ const choices = () => {
     copies: Number(f.copies.value), twoSided: f.twoSided.checked, trusted: f.trusted.checked,
   };
 };
-
-function pageSet(text) {
-  const pages = new Set();
-  for (const part of text.split(",")) {
-    const match = /^\s*(\d+)\s*(?:-\s*(\d+)\s*)?$/.exec(part);
-    if (match) for (let p = +match[1]; p <= Math.min(+(match[2] ?? match[1]), file.pageCount); p++) pages.add(p);
-  }
-  return pages;
+const orderError = (text) => { orderForm.querySelector(".error").textContent = text; };
+function fileStatus(title, text) {
+  $("#file-title").textContent = title;
+  $("#file-status").textContent = text;
+  $("#drop").classList.toggle("filled", !!file);
 }
 
 function clearOrder() {
   file = null;
   uploadNumber++;
+  quoteNumber++;
   $("#previews").replaceChildren();
   $("#page-help").hidden = true;
   $("#choices").disabled = $("#save-order").disabled = true;
-  $("#quote").textContent = $("#file-status").textContent = orderForm.querySelector(".error").textContent = "";
+  $("#quote").textContent = $("#quote-total").textContent = "";
+  orderError("");
+  fileStatus("Choose the student's file", "PDF, Word, JPG or PNG, up to 25 MB");
 }
 
-$("#add").onclick = () => { orderForm.reset(); clearOrder(); $("#order-dialog").showModal(); };
+$("#add").onclick = () => { orderForm.reset(); clearOrder(); $("#order-dialog").showModal(); $("#file").focus(); };
 
 $("#file").onchange = async (event) => {
   clearOrder();
   const chosen = event.target.files[0];
   if (!chosen) return;
   const mine = uploadNumber;
-  $("#file-status").textContent = "Opening the file…";
+  fileStatus(chosen.name, "Opening the file…");
   try {
-    const uploaded = await api("POST", "/api/files", chosen, { "x-file-name": encodeURIComponent(chosen.name), "content-type": "application/octet-stream" });
+    const uploaded = await upload(chosen);
     if (mine !== uploadNumber) return; // another file was chosen meanwhile
     file = uploaded;
-    $("#file-status").textContent = `${file.name}: ${file.pageCount} page${file.pageCount === 1 ? "" : "s"}`;
+    fileStatus(file.name, `${count(file.pageCount, "page")}. Click here to choose another file.`);
     $("#choices").disabled = false;
     $("#page-help").hidden = false;
     $("#previews").replaceChildren(...Array.from({ length: file.pageCount }, (_, i) => previewPage(i + 1)));
     updateQuote();
+    orderForm.elements.customer.focus({ preventScroll: true });
   } catch (error) {
     if (mine !== uploadNumber) return;
-    $("#file-status").textContent = "";
-    orderForm.querySelector(".error").textContent = error.message;
+    fileStatus("Choose another file", "PDF, Word, JPG or PNG, up to 25 MB");
+    orderError(error.message);
   }
 };
 
@@ -165,37 +471,38 @@ function previewPage(page) {
   return h("button", {
     type: "button",
     onclick: () => {
-      const colour = pageSet(orderForm.elements.colourPages.value);
+      const colour = pageSet(orderForm.elements.colourPages.value, file.pageCount);
       if (!colour.delete(page)) colour.add(page);
       orderForm.elements.colourPages.value = [...colour].sort((a, b) => a - b).join(",");
       updateQuote();
     },
-  }, h("img", { loading: "lazy", alt: "", src: `/api/files/${file.id}/pages/${page}` }), h("span"));
+  }, h("span", { className: "page" }, h("img", { loading: "lazy", alt: "", src: `/api/files/${file.id}/pages/${page}` }), h("b", { className: "ink-strip" })), h("span"));
 }
 
 async function updateQuote() {
   if (!file) return;
   const mine = ++quoteNumber;
   const pagesText = orderForm.elements.pages.value.trim();
-  const selected = pageSet(pagesText || `1-${file.pageCount}`), colour = pageSet(orderForm.elements.colourPages.value);
+  const selected = pageSet(pagesText || `1-${file.pageCount}`, file.pageCount), colour = pageSet(orderForm.elements.colourPages.value, file.pageCount);
   [...$("#previews").children].forEach((button, i) => {
     const page = i + 1, isColour = colour.has(page);
     button.className = !selected.has(page) ? "off bw" : isColour ? "colour" : "bw";
     button.setAttribute("aria-pressed", isColour);
-    button.lastChild.textContent = !selected.has(page) ? `${page}: not printed` : `${page}: ${isColour ? "colour" : "black"}`;
+    button.querySelector(".ink-strip").hidden = !isColour || !selected.has(page);
+    button.lastChild.textContent = `${page}, ${!selected.has(page) ? "not printed" : isColour ? "colour" : "black"}`;
   });
-  const error = orderForm.querySelector(".error");
   try {
     const q = await api("POST", "/api/quote", choices());
     if (mine !== quoteNumber) return;
-    error.textContent = "";
-    $("#quote").textContent = `${money(q.total)}: ${q.bwCount} black and white × ${money(q.bwPrice)}, ${q.colourCount} colour × ${money(q.colourPrice)}. `
+    orderError("");
+    $("#quote-total").textContent = money(q.total);
+    $("#quote").textContent = `${[q.bwCount && `${q.bwCount} black and white × ${money(q.bwPrice)}`, q.colourCount && `${q.colourCount} colour × ${money(q.colourPrice)}`].filter(Boolean).join(", ")}. `
       + (q.printsNow ? "Prints now, pays at collection." : q.trusted ? `Above the ${money(data.settings.trusted_limit)} limit, so it must be paid first.` : "Prints after payment.");
     $("#save-order").disabled = false;
   } catch (problem) {
     if (mine !== quoteNumber) return;
-    $("#quote").textContent = "";
-    error.textContent = problem.message;
+    $("#quote").textContent = $("#quote-total").textContent = "";
+    orderError(problem.message);
     $("#save-order").disabled = true;
   }
 }
@@ -203,120 +510,171 @@ $("#choices").oninput = updateQuote;
 
 orderForm.onsubmit = async (event) => {
   event.preventDefault();
-  if (!file) return;
+  if (!file || $("#save-order").disabled) return;
   $("#save-order").disabled = true;
   try {
-    await api("POST", "/api/orders", choices());
+    const order = await api("POST", "/api/orders", choices());
     $("#order-dialog").close();
+    toast(`Added: order ${order.id} for ${order.customer}, ${money(order.total)}`);
     refresh();
   } catch (error) {
-    orderForm.querySelector(".error").textContent = error.message;
+    orderError(error.message);
     $("#save-order").disabled = false;
   }
 };
 
-// ---- Try a student message ----
+// ---- Student messages ----
+
 const chatStart = $("#chat-start");
 const chatLog = $("#chat-log");
+const chatPicker = $("#chat-file input");
 let chatId = null;
 let chatBusy = false;
+let chatPicked = null; // a file that is chosen but not sent
+const chatError = (text) => { $("#chat .error").textContent = text; };
 
-function openChat() {
-  chatStart.reset();
+function pickFile(chosen) {
+  chatPicked = chosen;
+  chatPicker.value = "";
+  $("#chat-picked").hidden = !chosen;
+  $("#chat-picked span").textContent = chosen?.name ?? "";
+  if (chosen) $("#chat-text").focus();
+}
+chatPicker.onchange = () => { if (chatPicker.files[0]) pickFile(chatPicker.files[0]); };
+$("#chat-picked button").onclick = () => { pickFile(null); $("#chat-text").focus(); };
+
+function newChat() {
   chatId = null;
-  chatLog.replaceChildren();
-  chatStart.hidden = false;
-  $("#chat").hidden = true;
-  for (const error of $("#chat-dialog").querySelectorAll(".error")) error.textContent = "";
+  chatBusy = false;
+  pickFile(null);
+  $("#chat-text").value = "";
+  chatError("");
+  chatStart.classList.remove("started");
+  $("#chat-start-help").textContent = "Fill this in before the first message.";
+  $("#chat-file").hidden = false;
+  for (const input of chatStart.querySelectorAll("input")) input.disabled = false;
+  chatLog.replaceChildren(h("p", { className: "empty", textContent: "Send a file, or type what a student would write, for example “print all the pages, front page in colour”." }));
+  showChoice(null);
 }
-$("#try-chat").onclick = () => { openChat(); $("#chat-dialog").showModal(); };
-$("#chat-again").onclick = openChat;
+$("#chat-again").onclick = () => { newChat(); $("#chat-text").focus(); };
 
-function addMessage(who, text, ...more) {
-  chatLog.append(h("div", { className: `message ${who}` }, h("p", { textContent: text }), ...more));
-  chatLog.scrollTop = chatLog.scrollHeight;
+/** What the server says it understood so far. Nothing here is guessed on this screen. */
+function showChoice(c) {
+  const box = $("#understood");
+  if (!c) return box.replaceChildren(h("p", { className: "soft", textContent: "The pages, colours and price show here when the shop has read a file." }));
+  const decided = [c.colour, c.bw].filter(Boolean).join(","), open = pageSet(c.open).size;
+  box.replaceChildren(...[
+    h("strong", { textContent: c.file }),
+    sheets(decided, c.colour, { open: c.open, big: true, max: 26 }),
+    open > 0 && h("p", { className: "soft", textContent: decided ? `Colour or black and white is not chosen yet for ${count(open, "page")}.` : "Colour or black and white is not chosen yet." }),
+    rows(c.price && colourRow(c.price.colourCount, c.price.colour), c.price && bwRow(c.price.bwCount, c.price.bw), copiesRow(c.copies, c.twoSided), c.price && ["Total", money(c.price.total), "total"]),
+    h("p", { className: "soft", textContent: "Nothing prints until the student confirms and the order is paid. Students you trust can print first and pay at the counter, up to your limit." }),
+  ].filter(Boolean));
 }
+
+const toEnd = () => { chatLog.scrollTop = chatLog.scrollHeight; };
+function addMessage(who, ...content) {
+  chatLog.querySelector(".empty")?.remove();
+  const bubble = h("div", { className: "bubble" }, ...content, h("time", { textContent: clock(Date.now()) }));
+  const message = h("div", { className: `message ${who}` }, bubble);
+  chatLog.append(message);
+  toEnd();
+  return message;
+}
+/** The total stands out, as in the approved design. */
+const say = (text) => h("p", {}, ...text.split(/^(Total: .*)$/m).map((part, i) => (i % 2 ? h("strong", { textContent: part }) : part)));
 
 function showReplies(replies) {
   for (const reply of replies) {
-    const qr = reply.showQr && h("img", { src: `/api/qr?${Date.now()}`, alt: "UPI QR code of the shop", onload: () => { chatLog.scrollTop = chatLog.scrollHeight; } });
-    // Old buttons stay, as they do on WhatsApp. The server ignores them safely.
-    const buttons = reply.buttons.length && h("div", { className: "choices" }, ...reply.buttons.map((b) =>
-      h("button", { type: "button", textContent: b.title, onclick: () => sendChat({ button: b.id }, b.title) })));
-    addMessage("shop", reply.text, qr || null, buttons || null);
+    for (const old of chatLog.querySelectorAll(".choices")) old.classList.add("old");
+    const message = addMessage("shop", say(reply.text), reply.showQr && h("img", { src: `/api/qr?${Date.now()}`, alt: "UPI QR code of the shop", onload: toEnd }));
+    // Old buttons stay, as they do on a phone. The server ignores them safely.
+    if (reply.buttons.length) message.append(h("div", { className: "choices" }, ...reply.buttons.map((b) => button(b.title, () => sendChat({ button: b.id }, b.title)))));
+    showChoice(reply.choice);
+    toEnd();
   }
+}
+
+/** The first message or file starts the chat with the student's details. */
+async function startChat(text) {
+  if (!chatStart.reportValidity()) return null;
+  const f = chatStart.elements;
+  const started = await api("POST", "/api/chats", { customer: f.customer.value, phone: f.phone.value, trusted: f.trusted.checked, text });
+  chatId = started.id;
+  for (const input of chatStart.querySelectorAll("input")) input.disabled = true;
+  $("#chat-start-help").textContent = "Press “New chat” to change this.";
+  chatStart.classList.add("started");
+  return started;
 }
 
 async function sendChat(body, shown) {
   if (chatBusy) return;
   chatBusy = true;
-  const error = $("#chat .error"), id = chatId;
-  error.textContent = "";
-  addMessage("student", shown);
+  chatError("");
+  const id = chatId;
+  addMessage("student", say(shown));
   try {
     const { replies } = await api("POST", `/api/chats/${id}/messages`, body);
     if (id === chatId) showReplies(replies);
     refresh();
-  } catch (problem) { error.textContent = problem.message; }
-  finally { chatBusy = false; }
+  } catch (problem) { if (id === chatId) chatError(problem.message); }
+  finally { if (id === chatId) chatBusy = false; }
 }
 
-chatStart.onsubmit = async (event) => {
-  event.preventDefault();
-  const f = chatStart.elements, file = f.file.files[0], text = f.text.value.trim();
-  const button = chatStart.querySelector("button.main"), error = chatStart.querySelector(".error");
-  error.textContent = "";
-  if (!file && !text) { error.textContent = "Choose a file or write a message"; return; }
-  button.disabled = true;
-  try {
-    // With a file, its message goes along with it. Without one, the message comes first.
-    const { id, replies } = await api("POST", "/api/chats", { customer: f.customer.value, phone: f.phone.value, trusted: f.trusted.checked, text: file ? "" : text });
-    chatId = id;
-    chatStart.hidden = true;
-    $("#chat").hidden = false;
-    $("#chat-file").hidden = false;
-    if (file) sendFile(file, text);
-    else { addMessage("student", text); showReplies(replies); }
-    $("#chat-text").focus();
-  } catch (problem) { error.textContent = problem.message; }
-  button.disabled = false;
-};
-
 /** The student can go on typing while the file is being read. */
-async function sendFile(file, text) {
-  const id = chatId, picker = $("#chat-file");
-  picker.hidden = true;
-  addMessage("student", `📄 ${file.name}${text ? `\n${text}` : ""}`);
+async function sendFile(chosen, text) {
+  const id = chatId;
+  $("#chat-file").hidden = true;
+  const status = h("p", { className: "soft", textContent: "Reading the file…" });
+  addMessage("student", h("div", { className: "doc" }, icon("i-file"), chosen.name), text && say(text), status);
   try {
-    const uploaded = await api("POST", "/api/files", file, { "x-file-name": encodeURIComponent(file.name), "content-type": "application/octet-stream" });
+    const uploaded = await upload(chosen);
     const { replies } = await api("POST", `/api/chats/${id}/messages`, { fileId: uploaded.id, text });
     if (id === chatId) showReplies(replies);
   } catch (problem) {
     if (id !== chatId) return;
-    addMessage("shop", `${problem.message}. Please send another file.`);
-    picker.hidden = false;
-  }
+    addMessage("shop", say(`${problem.message}. Please send another file.`));
+    $("#chat-file").hidden = false;
+  } finally { status.remove(); }
 }
-$("#chat-file input").onchange = (event) => {
-  const file = event.target.files[0];
-  event.target.value = "";
-  if (file) sendFile(file, "");
-};
 
-$("#chat-form").onsubmit = (event) => {
+$("#chat-form").onsubmit = async (event) => {
   event.preventDefault();
-  const text = $("#chat-text").value.trim();
-  if (!text || chatBusy) return;
+  const text = $("#chat-text").value.trim(), chosen = chatPicked;
+  if ((!text && !chosen) || chatBusy) return;
+  if (chatId === null) {
+    chatBusy = true;
+    chatError("");
+    try {
+      // With a file, its message goes along with it. Without one, the message comes first.
+      const started = await startChat(chosen ? "" : text);
+      if (!started) return;
+      if (!chosen) { addMessage("student", say(text)); showReplies(started.replies); }
+    } catch (problem) { return chatError(problem.message); }
+    finally { chatBusy = false; }
+  } else if (!chosen) sendChat({ text }, text);
   $("#chat-text").value = "";
-  sendChat({ text }, text);
+  if (chosen) { pickFile(null); sendFile(chosen, text); }
+  $("#chat-text").focus();
 };
+chatStart.onsubmit = (event) => { event.preventDefault(); $("#chat-text").focus(); };
+newChat();
 
 // ---- Settings ----
+
 const settingsForm = $("#settings-form");
-$("#open-settings").onclick = () => {
+let changed = false; // typed but not saved: a refresh must not touch it
+let printersText = "";
+const settingsError = (text) => { settingsForm.querySelector(".error").textContent = text; };
+function setChanged(value, note = "") {
+  changed = value;
+  $("#undo-settings").hidden = !value;
+  $("#settings-state").textContent = value ? "Not saved yet" : note;
+}
+
+function fillSettings() {
   if (!data) return;
-  settingsForm.reset();
-  settingsForm.querySelector(".error").textContent = "";
+  settingsError("");
   const s = data.settings, f = settingsForm.elements;
   f.name.value = s.name;
   f.bwPrice.value = s.bw_price / 100;
@@ -324,19 +682,47 @@ $("#open-settings").onclick = () => {
   f.trustedLimit.value = s.trusted_limit / 100;
   f.bwTwoSided.checked = !!s.bw_two_sided;
   f.colourTwoSided.checked = !!s.colour_two_sided;
-  $("#printer-help").textContent = data.agent.connected
-    ? "What Windows says about a printer can be wrong. Check it with a real print."
-    : "Start the print program to see the printers of this computer.";
-  for (const [select, current] of [[f.bwPrinter, s.bw_printer], [f.colourPrinter, s.colour_printer]]) {
-    const options = data.agent.printers.map((p) => h("option", { value: p.name, textContent: `${p.name} (Windows says: colour ${p.colour}, both sides ${p.twoSided})` }));
-    if (current && !data.agent.printers.some((p) => p.name === current)) options.push(h("option", { value: current, textContent: `${current} (not found now)` }));
+  $("#qr-file").value = $("#qr-picked").textContent = "";
+  $("#qr-now").hidden = !s.qr_type;
+  $("#qr-none").hidden = !!s.qr_type;
+  if (s.qr_type) $("#qr-now").src = `/api/qr?${Date.now()}`;
+  printersText = "";
+  fillPrinters(true);
+  setChanged(false);
+}
+
+/** The printer list may come later than the page. It keeps what is chosen. */
+function fillPrinters(fresh = false) {
+  const { settings: s, agent } = data, f = settingsForm.elements;
+  const text = JSON.stringify([agent.connected, agent.printers, s.bw_printer, s.colour_printer]);
+  if (text === printersText) return;
+  printersText = text;
+  $("#printer-help").textContent = agent.connected ? "Choose which printer to use for each kind of page." : "Start the print program to see the printers of this computer.";
+  for (const [select, saved] of [[f.bwPrinter, s.bw_printer], [f.colourPrinter, s.colour_printer]]) {
+    const current = fresh || !changed ? saved : select.value;
+    const options = agent.printers.map((p) => h("option", { value: p.name, textContent: p.name }));
+    if (current && !agent.printers.some((p) => p.name === current)) options.push(h("option", { value: current, textContent: `${current} (not found now)` }));
     select.replaceChildren(h("option", { value: "", textContent: "Not chosen" }), ...options);
     select.value = current;
   }
-  $("#qr-now").hidden = !s.qr_type;
-  if (s.qr_type) $("#qr-now").src = `/api/qr?${Date.now()}`;
-  $("#settings-dialog").showModal();
+  printerHints();
+}
+function printerHints() {
+  const f = settingsForm.elements;
+  for (const [select, hint] of [[f.bwPrinter, "#bw-hint"], [f.colourPrinter, "#colour-hint"]]) {
+    const p = data.agent.printers.find((printer) => printer.name === select.value);
+    $(hint).textContent = p ? `Windows says: colour ${p.colour}, both sides ${p.twoSided}. This can be wrong, so check with a real print.` : "";
+  }
+}
+settingsForm.oninput = (event) => {
+  if (event.target.name === "theme") return theme.set(event.target.value); // not a shop setting
+  if (event.target.id === "qr-file") $("#qr-picked").textContent = event.target.files[0] ? `${event.target.files[0].name}. Press Save to use it.` : "";
+  setChanged(true);
+  settingsError("");
+  if (data) printerHints();
 };
+for (const choice of settingsForm.querySelectorAll("[name=theme]")) choice.checked = choice.value === theme.get();
+$("#undo-settings").onclick = fillSettings;
 
 settingsForm.onsubmit = async (event) => {
   event.preventDefault();
@@ -347,15 +733,39 @@ settingsForm.onsubmit = async (event) => {
       bwPrinter: f.bwPrinter.value, bwTwoSided: f.bwTwoSided.checked, colourPrinter: f.colourPrinter.value, colourTwoSided: f.colourTwoSided.checked,
     });
     if ($("#qr-file").files[0]) await api("PUT", "/api/qr", $("#qr-file").files[0]);
-    $("#settings-dialog").close();
-    refresh();
-  } catch (error) { settingsForm.querySelector(".error").textContent = error.message; }
+    setChanged(false);
+    await refresh();
+    fillSettings();
+    setChanged(false, "Saved");
+  } catch (error) { settingsError(error.message); }
 };
 
-for (const button of document.querySelectorAll("[data-close]")) button.onclick = () => button.closest("dialog").close();
+// ---- Moving around ----
+
+function route() {
+  const [view, part] = location.hash.slice(1).split("-");
+  const name = ["orders", "messages", "settings"].includes(view) ? view : "orders";
+  for (const section of document.querySelectorAll(".view")) section.hidden = section.id !== `view-${name}`;
+  for (const link of document.querySelectorAll("#side a")) {
+    if (link.hash === `#${name}`) link.setAttribute("aria-current", "page"); else link.removeAttribute("aria-current");
+  }
+  if (name === "settings" && !changed) fillSettings();
+  if (name === "settings" && part) {
+    const group = $(`#set-${part}`);
+    group?.scrollIntoView({ block: "nearest" });
+    group?.querySelector("select, input")?.focus({ preventScroll: true });
+  }
+  if (name === "messages") $("#chat-text").focus();
+  if (data) showNotice();
+}
+addEventListener("hashchange", route);
+
+for (const close of document.querySelectorAll("[data-close]")) close.onclick = () => close.closest("dialog").close();
 $("#search").oninput = () => data && draw();
 
+let first = true;
 (async function poll() {
   await refresh();
+  if (first && data) { first = false; route(); }
   setTimeout(poll, 2000);
 })();
