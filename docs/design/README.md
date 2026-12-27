@@ -6,3 +6,5 @@ The owner chose "Option 1: white with yellow". These pages are the reference for
 - `OrderOpen`: an order's side panel
 - `Messages`: Try a student message
 - `Settings`: shop settings
+
+Files starting with `Dark-` are the same screens in the dark theme. The shopkeeper chooses light, dark, or the same as Windows.
