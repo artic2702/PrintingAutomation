@@ -1,0 +1,80 @@
+import { DatabaseSync } from "node:sqlite";
+
+// Money is kept in paise, times in milliseconds.
+const schema = `
+CREATE TABLE IF NOT EXISTS shops (
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL,
+  bw_price INTEGER NOT NULL DEFAULT 200 CHECK (bw_price >= 0),
+  colour_price INTEGER NOT NULL DEFAULT 1000 CHECK (colour_price >= 0),
+  trusted_limit INTEGER NOT NULL DEFAULT 10000 CHECK (trusted_limit >= 0),
+  bw_printer TEXT NOT NULL DEFAULT '',
+  bw_two_sided INTEGER NOT NULL DEFAULT 0,
+  colour_printer TEXT NOT NULL DEFAULT '',
+  colour_two_sided INTEGER NOT NULL DEFAULT 0,
+  qr_type TEXT
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS files (
+  id TEXT PRIMARY KEY,
+  shop_id INTEGER NOT NULL REFERENCES shops(id),
+  name TEXT NOT NULL,
+  page_count INTEGER NOT NULL,
+  created_at INTEGER NOT NULL,
+  deleted_at INTEGER
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS orders (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  shop_id INTEGER NOT NULL REFERENCES shops(id),
+  file_id TEXT NOT NULL REFERENCES files(id),
+  customer TEXT NOT NULL,
+  phone TEXT NOT NULL,
+  pages TEXT NOT NULL,
+  colour_pages TEXT NOT NULL,
+  copies INTEGER NOT NULL,
+  two_sided INTEGER NOT NULL,
+  trusted INTEGER NOT NULL,
+  bw_count INTEGER NOT NULL,
+  colour_count INTEGER NOT NULL,
+  bw_price INTEGER NOT NULL,
+  colour_price INTEGER NOT NULL,
+  total INTEGER NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('waiting','printing','hold','ready','completed','cancelled')),
+  problem TEXT,
+  created_at INTEGER NOT NULL,
+  paid_at INTEGER,
+  closed_at INTEGER
+) STRICT;
+CREATE INDEX IF NOT EXISTS orders_by_state ON orders (shop_id, state);
+
+CREATE TABLE IF NOT EXISTS print_jobs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  shop_id INTEGER NOT NULL REFERENCES shops(id),
+  order_id INTEGER NOT NULL REFERENCES orders(id),
+  state TEXT NOT NULL CHECK (state IN ('queued','sent','done','failed','cancelled')),
+  created_at INTEGER NOT NULL,
+  finished_at INTEGER
+) STRICT;
+CREATE INDEX IF NOT EXISTS jobs_by_state ON print_jobs (shop_id, state);
+`;
+
+export function openDatabase(path: string): DatabaseSync {
+  const db = new DatabaseSync(path);
+  db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
+  db.exec(schema);
+  db.exec("INSERT OR IGNORE INTO shops (id, name) VALUES (1, 'My print shop')");
+  return db;
+}
+
+export function transaction<T>(db: DatabaseSync, work: () => T): T {
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const result = work();
+    db.exec("COMMIT");
+    return result;
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
+}

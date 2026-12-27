@@ -1,0 +1,181 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { openDatabase } from "../src/db.ts";
+import { detectKind } from "../src/filetypes.ts";
+import { formatPages, parsePages } from "../src/pages.ts";
+import { Shop } from "../src/shop.ts";
+
+const settings = {
+  name: "Test shop", bwPrice: 2, colourPrice: 10, trustedLimit: 100,
+  bwPrinter: "BW", bwTwoSided: true, colourPrinter: "COL", colourTwoSided: false,
+};
+let files = 0;
+function setup() {
+  const shop = new Shop(openDatabase(":memory:"), 1);
+  shop.saveSettings(settings);
+  const order = (extra: Record<string, unknown> = {}, pageCount = 10) => {
+    const fileId = `file-${++files}`;
+    shop.addFile(fileId, "a.pdf", pageCount);
+    return shop.createOrder({ fileId, customer: "Asha", copies: 1, ...extra });
+  };
+  const state = (id: number) => shop.order(id).state;
+  return { shop, order, state };
+}
+
+test("page lists", () => {
+  assert.equal(formatPages(parsePages("5, 1-3,2", 10)), "1-3,5");
+  for (const bad of ["", ",", "0", "3-1", "11", "a", "-1", "1-", "1.5", "1-999999"]) assert.throws(() => parsePages(bad, 10), bad);
+});
+
+test("price is Rs 2 black and white and Rs 10 colour, times copies", () => {
+  const { order } = setup();
+  const o = order({ colourPages: "3,7-8", copies: 2 });
+  assert.equal(o.total, (7 * 200 + 3 * 1000) * 2);
+  assert.deepEqual([o.bw_count, o.colour_count], [14, 6]);
+});
+
+test("a price change does not touch existing orders", () => {
+  const { shop, order } = setup();
+  const before = order();
+  shop.saveSettings({ ...settings, bwPrice: 3.5 });
+  assert.equal(shop.order(before.id).total, 2000);
+  assert.equal(order().total, 3500);
+});
+
+test("nothing prints until it is marked paid", () => {
+  const { shop, order, state } = setup();
+  const { id } = order();
+  assert.equal(state(id), "waiting");
+  assert.equal(shop.claimJob(), null);
+  shop.markPaid(id);
+  assert.equal(state(id), "printing");
+  assert.throws(() => shop.markPaid(id), /already changed/);
+  const job = shop.claimJob()!;
+  assert.equal(job.orderId, id);
+  shop.finishJob(job.id, null);
+  assert.equal(state(id), "ready");
+  shop.handOver(id, false);
+  assert.equal(state(id), "completed");
+});
+
+test("a trusted student prints first up to the limit, and pays at collection", () => {
+  const { shop, order, state } = setup();
+  const at = order({ trusted: true, pages: "1-10", colourPages: "1-10" }); // exactly Rs 100
+  assert.equal(at.total, 10000);
+  assert.equal(at.state, "printing");
+  assert.equal(at.paid_at, null);
+  const over = order({ trusted: true, colourPages: "1-10" }, 11); // Rs 102
+  assert.equal(over.total, 10200);
+  assert.equal(over.state, "waiting");
+  assert.equal(order({}).state, "waiting");
+  shop.finishJob(shop.claimJob()!.id, null);
+  assert.throws(() => shop.handOver(at.id, false), /not paid/);
+  shop.handOver(at.id, true);
+  assert.equal(state(at.id), "completed");
+  assert.ok(shop.order(at.id).paid_at);
+});
+
+test("a failed print goes on hold and can be printed again", () => {
+  const { shop, order, state } = setup();
+  const { id } = order();
+  shop.markPaid(id);
+  shop.finishJob(shop.claimJob()!.id, "Printer is off");
+  assert.equal(state(id), "hold");
+  assert.equal(shop.order(id).problem, "Printer is off");
+  shop.printAgain(id);
+  const job = shop.claimJob()!;
+  shop.finishJob(job.id, null);
+  assert.equal(state(id), "ready");
+  assert.throws(() => shop.finishJob(job.id, null), /not active/);
+});
+
+test("an interrupted job is held, never printed twice by itself", () => {
+  const { shop, order, state } = setup();
+  const { id } = order();
+  shop.markPaid(id);
+  assert.ok(shop.claimJob());
+  assert.equal(shop.claimJob(), null);
+  assert.equal(state(id), "hold");
+});
+
+test("cancel is refused while the order is at the printer", () => {
+  const { shop, order, state } = setup();
+  const first = order(), second = order();
+  shop.markPaid(first.id);
+  shop.markPaid(second.id);
+  shop.claimJob();
+  assert.throws(() => shop.cancel(first.id), /at the printer/);
+  shop.cancel(second.id);
+  assert.equal(state(second.id), "cancelled");
+});
+
+test("missing printer setup puts the order on hold", () => {
+  const { shop, order, state } = setup();
+  shop.saveSettings({ ...settings, bwPrinter: "" });
+  const { id } = order();
+  shop.markPaid(id);
+  assert.equal(shop.claimJob(), null);
+  assert.equal(state(id), "hold");
+});
+
+test("wrong input is refused", () => {
+  const { shop, order } = setup();
+  assert.throws(() => order({ copies: 0 }));
+  assert.throws(() => order({ copies: 1.5 }));
+  assert.throws(() => order({ copies: "2" }));
+  assert.throws(() => order({ colourPages: "9", pages: "1-3" }), /not one of the pages/);
+  assert.throws(() => order({ customer: " " }), /name/);
+  assert.throws(() => order({ phone: "<b>" }), /phone/);
+  assert.throws(() => order({ twoSided: true, colourPages: "1" }), /two-sided/);
+  assert.equal(order({ twoSided: true }).two_sided, 1);
+  assert.throws(() => shop.saveSettings({ ...settings, bwPrice: -1 }));
+  assert.throws(() => shop.saveSettings({ ...settings, bwPrice: "2" }));
+});
+
+test("another shop cannot see this shop's orders", () => {
+  const db = openDatabase(":memory:");
+  db.exec("INSERT INTO shops (id, name) VALUES (2, 'Other')");
+  const one = new Shop(db, 1), two = new Shop(db, 2);
+  one.addFile("mine", "a.pdf", 1);
+  const { id } = one.createOrder({ fileId: "mine", customer: "A", copies: 1 });
+  assert.throws(() => two.order(id), /not found/);
+  assert.throws(() => two.file("mine"), /not found/);
+  assert.equal(two.overview().orders.length, 0);
+});
+
+test("today's numbers", () => {
+  const { shop, order } = setup();
+  const paid = order(); // Rs 20
+  order(); // Rs 20 unpaid
+  shop.cancel(order().id);
+  shop.markPaid(paid.id);
+  shop.finishJob(shop.claimJob()!.id, null);
+  assert.deepEqual({ ...shop.overview().today }, { received: 2000, orders: 2, unpaid: 2000, printed: 10 });
+});
+
+test("files expire a day after collection, and unused uploads after a day", () => {
+  const { shop, order } = setup();
+  const now = Date.now(), hour = 3_600_000;
+  const open = order(), done = order();
+  shop.markPaid(done.id);
+  shop.finishJob(shop.claimJob()!.id, null);
+  shop.handOver(done.id, false, now);
+  shop.addFile("unused", "b.pdf", 1, now);
+  assert.deepEqual(shop.expiredFiles(now + 23 * hour), []);
+  const expired = shop.expiredFiles(now + 25 * hour);
+  assert.deepEqual(expired.sort(), [done.file_id, "unused"].sort());
+  assert.ok(!expired.includes(open.file_id));
+  shop.fileDeleted("unused");
+  assert.throws(() => shop.file("unused"), /deleted/);
+});
+
+test("file types are checked by content", () => {
+  const pdf = Buffer.from("%PDF-1.4 x"), exe = Buffer.from("MZ......");
+  assert.equal(detectKind("a.PDF", pdf), "pdf");
+  for (const [name, data] of [["a.pdf", exe], ["a.exe", exe], ["a.docm", pdf], ["pdf", pdf], ["a.jpg", pdf], ["a.docx", pdf]] as const) {
+    assert.throws(() => detectKind(name, data), name);
+  }
+  const zip = (names: string) => Buffer.concat([Buffer.from([0x50, 0x4b, 3, 4]), Buffer.from(names)]);
+  assert.equal(detectKind("a.docx", zip("word/document.xml")), "docx");
+  assert.throws(() => detectKind("a.docx", zip("word/document.xml word/vbaProject.bin")), /macros/);
+});

@@ -1,0 +1,55 @@
+name: printingautomation
+
+services:
+  server:
+    build: { context: ./server, target: runtime }
+    image: printingautomation-server
+    init: true
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8090:8090" # this computer only
+    environment:
+      AGENT_TOKEN: ${AGENT_TOKEN:?run start.ps1, which creates .env}
+      TZ: Asia/Kolkata
+    volumes:
+      - data:/data
+    networks: [default, conversion]
+    depends_on:
+      converter: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8090/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+  # Opens files from students, so it gets no internet, no database and no token.
+  converter:
+    image: printingautomation-server
+    build: { context: ./server, target: runtime }
+    command: ["node", "src/converter.ts"]
+    init: true
+    restart: unless-stopped
+    environment: { HOME: /tmp }
+    networks: [conversion]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8091/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    read_only: true
+    tmpfs: ["/tmp:size=1g"]
+    mem_limit: 2g
+    pids_limit: 300
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+networks:
+  conversion:
+    internal: true
+
+volumes:
+  data:

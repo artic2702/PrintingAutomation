@@ -19,3 +19,7 @@ secrets*
 
 # Customer documents must never be committed
 *.pdf
+
+# Local working files
+node_modules/
+test-output/
