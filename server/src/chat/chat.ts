@@ -1,14 +1,17 @@
-// The steps of a chat with a student: choose, confirm, pay. It knows nothing
-// about the dashboard, so WhatsApp can use it later. Texts and buttons stay
-// within WhatsApp's limits: 1024 characters, 3 buttons, 20 characters each.
-// https://developers.facebook.com/docs/whatsapp/cloud-api/messages/interactive-reply-buttons-messages/
+// The steps of a chat with a student: pages and colour, copies, sides, confirm, pay.
+// The student taps. Typed text counts only when we ask for page numbers. It knows
+// nothing about the dashboard, so WhatsApp can use it later. WhatsApp allows 1024
+// characters, and then 3 buttons (20 characters each) or one list: a menu button
+// (20) that opens at most 10 rows (title 24, description 72). One tap, one choice.
+// https://developers.facebook.com/docs/whatsapp/cloud-api/messages/interactive-list-messages/
 import { randomUUID } from "node:crypto";
 import { UserError } from "../errors.ts";
 import { formatPages, parsePages } from "../pages.ts";
 import type { ChatRow, FileRow, OrderRow, Shop, WaitingChat } from "../shop.ts";
-import { maxLength, namePages, readMessage, type Known, type Mode, type Reading } from "./read.ts";
+import { namePages, readPages } from "./read.ts";
 
 export type Button = { id: string; title: string };
+export type Row = Button & { description: string };
 /** What the shop understood so far, for a screen that can show it. The counts and prices are for all copies. */
 export type Choice = {
   file: string; pageCount: number; colour: string; bw: string;
@@ -18,93 +21,96 @@ export type Choice = {
   /** Null until every page is decided. */
   price: { bwCount: number; colourCount: number; bw: number; colour: number; total: number } | null;
 };
-export type Reply = { text: string; buttons: Button[]; showQr: boolean; choice?: Choice | null };
+/** Either buttons or a list, never both. */
+export type Reply = { text: string; buttons: Button[]; list: { button: string; rows: Row[] } | null; showQr: boolean; choice: Choice | null };
 
-type Action = "allBw" | "allColour" | "customize" | "found" | "type" | "yes" | "change" | "cancel"
-  | "upi" | "counter" | "pageNumber" | "answerColour" | "answerBw" | "answerSkip";
+type Stage = "colour" | "customize" | "pickColour" | "leaveOut" | "copies" | "moreCopies" | "sides" | "confirm" | "change" | "pay" | "done" | "closed";
 type State = {
-  /** Goes up whenever the buttons change, so old buttons can be recognised. */
+  /** Goes up with every reply, so old buttons can be recognised. */
   step: number;
-  stage: "choose" | "customize" | "type" | "confirm" | "change" | "pay" | "done" | "closed";
-  buttons: { action: Action; title: string }[];
-  /** Page numbers. "open" pages still need colour or black and white. */
-  colour: number[]; bw: number[]; open: number[];
-  /** False while the student has not named any pages: then it is the whole file. */
-  named: boolean;
+  stage: Stage;
+  /** What can be tapped now. */
+  options: string[];
+  pages: number[];
+  /** Null until the student chooses. The other pages are black and white. */
+  colour: number[] | null;
+  /** While picking: the colour pages, or the pages that stay. */
+  draft: number[];
   copies: number;
   twoSided: boolean;
-  /** An unclear message that waits for an answer. */
-  pending: { text: string; known: Known; missing: keyof Known } | null;
+  /** The student has seen the summary, so a change goes straight back to it. */
+  summed: boolean;
   orderId: number | null;
   total: number | null; // the price the student saw
 };
-type Change = Extract<Reading, { kind: "change" }>;
+/** What an earlier version saved. */
+type OldState = { step: number; stage: string; colour: number[]; bw: number[]; open: number[]; copies: number; twoSided: boolean; orderId: number | null };
 
+const tapLimit = 9; // one row for each page, and "Done"
 const rupees = (paise: number) => `₹${(paise / 100).toLocaleString("en-IN", { minimumFractionDigits: paise % 100 ? 2 : 0 })}`;
 const sorted = (pages: Iterable<number>) => [...new Set(pages)].sort((a, b) => a - b);
 const copiesText = (n: number) => `${n} ${n === 1 ? "copy" : "copies"}`;
-const typeHelp = 'Type the pages, for example: "1-3 colour, rest black, 2 copies"';
+const upper = (text: string) => text[0]!.toUpperCase() + text.slice(1);
+const allPages = (file: FileRow) => Array.from({ length: file.page_count }, (_, i) => i + 1);
 
-/**
- * A new chat. The file and the text are both optional: a message may come before
- * the file, or while the file is still being read.
- */
+/** A new chat. The file may come with it or later. */
 export function startChat(shop: Shop, input: Record<string, unknown>): { id: string; replies: Reply[] } {
   const { customer, phone } = shop.contact(input);
   // Trusted is set by the shop. Nothing in a message can change it.
-  const chat: WaitingChat = { id: randomUUID(), customer, phone, trusted: input.trusted === true ? 1 : 0, text: "" };
+  const chat: WaitingChat = { id: randomUUID(), customer, phone, trusted: input.trusted === true ? 1 : 0 };
   const text = messageText(input.text);
-  if (input.fileId !== undefined) return { id: chat.id, replies: [addFile(shop, chat, input.fileId, text)] };
+  if (input.fileId !== undefined) return { id: chat.id, replies: [addFile(shop, chat, input.fileId)] };
   shop.saveWaitingChat(chat);
-  return { id: chat.id, replies: text.trim() ? [keepForFile(shop, chat, text)] : [] };
+  return { id: chat.id, replies: text.trim() ? [askFile()] : [] };
 }
 
-/** Reads everything the student wrote before the file was ready as one message. */
-function addFile(shop: Shop, waiting: WaitingChat, fileId: unknown, caption: string): Reply {
+const askFile = (): Reply => ({
+  text: "Please send the file you want to print. If you have sent it, wait a moment while I read it. Then you can tap what you want.",
+  buttons: [], list: null, showQr: false, choice: null,
+});
+
+/** Text sent before the file or with it is not read: the student taps instead. */
+function addFile(shop: Shop, waiting: WaitingChat, fileId: unknown): Reply {
   const file = shop.file(typeof fileId === "string" ? fileId : "");
-  const { text: earlier, ...contact } = waiting;
-  const chat = new Chat(shop, { ...contact, file_id: file.id, state: "" }, file, {
-    step: 0, stage: "choose", buttons: [], colour: [], bw: [], open: allPages(file), named: false,
-    copies: 1, twoSided: false, pending: null, orderId: null, total: null,
-  });
-  const text = [caption, earlier].filter((part) => part.trim()).join("\n");
-  const reply = text ? chat.typed(text) : chat.askNext();
+  const reply = new Chat(shop, { ...waiting, file_id: file.id, state: "" }, file, firstState(file)).ask();
   shop.deleteWaitingChat(waiting.id);
   return reply;
 }
 
-function keepForFile(shop: Shop, chat: WaitingChat, text: string): Reply {
-  const say = (reply: string): Reply => ({ text: reply, buttons: [], showQr: false });
-  const { kind } = readMessage(text, 1); // the page count is not known yet, so only simple words count here
-  if (kind === "cancel") {
-    shop.saveWaitingChat({ ...chat, text: "" });
-    return say("Cancelled. Send a file when you want to print.");
-  }
-  if (kind === "yes" || kind === "no" || kind === "nothing") return say("Please send the file you want to print.");
-  const all = chat.text ? `${chat.text}\n${text}` : text;
-  if (all.length > maxLength) return say("That is too long, so I did not keep your last message. Please send the file first.");
-  shop.saveWaitingChat({ ...chat, text: all });
-  return say("Noted. I will use this as soon as I have read your file. If you have not sent the file yet, please send it now.");
+const firstState = (file: FileRow): State => ({
+  step: 0, stage: "colour", options: [], pages: allPages(file), colour: null, draft: [], copies: 1, twoSided: false,
+  summed: false, orderId: null, total: null,
+});
+
+function readState(json: string, file: FileRow): State {
+  const saved = JSON.parse(json) as State | OldState;
+  if ("pages" in saved) return saved;
+  // From an earlier version: its buttons do not work any more, so the next reply shows the current step.
+  const pages = sorted([...saved.colour, ...saved.bw]);
+  const decided = pages.length > 0 && !saved.open.length;
+  const stage = saved.stage === "closed" || saved.stage === "pay" || saved.stage === "done" ? saved.stage : decided ? "confirm" : "colour";
+  return {
+    ...firstState(file), step: saved.step, stage, copies: saved.copies, twoSided: saved.twoSided, orderId: saved.orderId,
+    ...(decided && { pages, colour: saved.colour }),
+  };
 }
 
-/** The student typed something or tapped a button. */
+/** The student typed something, tapped something or sent a file. */
 export function answer(shop: Shop, id: string, input: Record<string, unknown>): { replies: Reply[] } {
+  const text = messageText(input.text);
   const waiting = shop.waitingChat(id);
-  if (waiting) {
-    const text = messageText(input.text);
-    return { replies: [input.fileId !== undefined ? addFile(shop, waiting, input.fileId, text) : keepForFile(shop, waiting, text)] };
-  }
+  if (waiting) return { replies: [input.fileId !== undefined ? addFile(shop, waiting, input.fileId) : askFile()] };
   const row = shop.chat(id);
-  const chat = new Chat(shop, row, shop.file(row.file_id), JSON.parse(row.state) as State);
-  if (input.fileId !== undefined) return { replies: [chat.again("I already have a file in this chat. Please start a new chat for another file.")] };
-  return { replies: [typeof input.button === "string" ? chat.tapped(input.button) : chat.typed(messageText(input.text))] };
+  const file = shop.file(row.file_id);
+  const chat = new Chat(shop, row, file, readState(row.state, file));
+  if (input.fileId !== undefined) return { replies: [chat.ask("I already have a file in this chat. Please start a new chat for another file.")] };
+  return { replies: [typeof input.button === "string" ? chat.tapped(input.button) : chat.typed(text)] };
 }
 
 function messageText(value: unknown): string {
   if (value !== undefined && typeof value !== "string") throw new UserError("The message is not valid");
   return value ?? "";
 }
-const allPages = (file: FileRow) => Array.from({ length: file.page_count }, (_, i) => i + 1);
 
 class Chat {
   private readonly shop: Shop;
@@ -121,251 +127,245 @@ class Chat {
   // ---- What the student did ----
 
   tapped(id: string): Reply {
-    const [step, action] = id.split(":");
-    const button = this.state.buttons.find((b) => b.action === action);
+    const [step, action = ""] = id.split(":");
     // An old button, or a second tap: change nothing and show where we are.
-    if (!button || Number(step) !== this.state.step) return this.again("That button is from an earlier message.");
-    return this.act(button.action);
+    if (Number(step) !== this.state.step || !this.state.options.includes(action)) return this.ask("That button is from an earlier message.");
+    return this.act(action);
   }
 
+  /** Never chooses, confirms, pays or cancels, except that it can name pages when we ask for them. */
   typed(text: string): Reply {
     const s = this.state;
-    const plain = text.trim().toLowerCase().replace(/[.,!]+$/, "");
-    const button = s.buttons.find((b) => b.title.toLowerCase() === plain);
-    if (button) return this.act(button.action);
-    if (s.stage === "pay") return this.typedPayment(plain);
-    if (s.stage === "done" || s.stage === "closed") {
-      return s.stage === "done" && readMessage(text, this.file.page_count).kind === "cancel" ? this.act("cancel") : this.again("");
-    }
-    if (/^customi[sz]e$/.test(plain) && s.stage === "choose") return this.act("customize");
-
-    let reading = readMessage(text, this.file.page_count);
-    // A short answer to our question: read the earlier message again with it.
-    if (s.pending && s.pending.missing !== "numbersArePages" && reading.kind === "change" && reading.mode && !reading.copies && reading.twoSided === undefined) {
-      return this.settle({ [s.pending.missing]: reading.mode });
-    }
-    return this.follow(text, reading, {});
+    if (this.typesPages()) return this.typedPages(text);
+    return this.ask(s.stage === "done" || s.stage === "closed" ? "" : "Please tap one of the options below.");
   }
 
-  private follow(text: string, reading: Reading, known: Known): Reply {
+  private act(action: string): Reply {
     const s = this.state;
-    switch (reading.kind) {
-      case "cancel": return this.act("cancel");
-      case "yes": return s.stage === "confirm" ? this.act("yes") : this.again("");
-      case "no": return s.stage === "confirm" ? this.act("change") : this.again("");
-      case "nothing": return this.again("");
-      case "ask": {
-        if (!reading.missing) return this.again(reading.question, false);
-        s.pending = { text, known, missing: reading.missing };
-        return this.say(reading.question, reading.missing === "numbersArePages"
-          ? [["pageNumber", `Page ${reading.page}`]] : [["answerColour", "Colour"], ["answerBw", "Black and white"], ["answerSkip", "Not printed"]]);
-      }
-      case "change": {
-        const p = reading.pages;
-        // "Print all pages", then "front page": what should happen to that page?
-        if (p?.plain.length && !p.only && !p.colour.length && !p.bw.length && !p.skip.length && s.named && !s.colour.length && !s.bw.length
-          && p.plain.length < s.open.length && p.plain.every((page) => s.open.includes(page))) {
-          s.pending = { text, known, missing: "plain" };
-          return this.say(`You already chose ${namePages(s.open)}. How should I print ${namePages(p.plain)}? To print nothing else, write "only ${namePages(p.plain)}".`,
-            [["answerColour", "Colour"], ["answerBw", "Black and white"], ["answerSkip", "Not printed"]]);
-        }
-        s.pending = null;
-        return this.apply(reading);
-      }
-    }
-  }
-
-  private settle(more: Known): Reply {
-    const { text, known } = this.state.pending!;
-    const all = { ...known, ...more };
-    return this.follow(text, readMessage(text, this.file.page_count, all), all);
-  }
-
-  private act(action: Action): Reply {
-    const s = this.state;
-    switch (action) {
-      case "allBw": return this.apply({ kind: "change", mode: "bw" });
-      case "allColour": return this.apply({ kind: "change", mode: "colour" });
-      case "found": return this.useFound();
-      case "customize": {
-        s.stage = "customize";
-        return this.askCustom();
-      }
-      case "type": {
-        s.stage = "type";
-        return this.say(`${typeHelp}.`, []);
-      }
-      case "pageNumber": return this.settle({ numbersArePages: true });
-      case "answerColour": return this.answerMode("colour");
-      case "answerBw": return this.answerMode("bw");
-      case "answerSkip": return this.answerMode("skip");
+    const [name, number] = action.split("-");
+    switch (name) {
+      case "allBw": return this.setColour([]);
+      case "allColour": return this.setColour(s.pages);
+      case "front": return this.setColour([1]);
+      case "found": return this.setColour(this.found());
+      case "customize": return this.go("customize");
+      case "pickColour":
+        s.draft = (s.colour ?? []).filter((page) => s.pages.includes(page));
+        return this.go("pickColour");
+      case "leaveOut":
+        s.draft = s.pages;
+        return this.go("leaveOut");
+      case "page": return this.togglePage(Number(number));
+      case "pagesDone": return s.stage === "pickColour" ? this.setColour(s.draft) : this.setPages(s.draft);
+      case "everyPage": return this.setPages(allPages(this.file));
+      case "back": return this.go(s.stage === "customize" ? "colour" : s.stage === "change" ? "confirm" : "customize");
+      case "more": return this.go("moreCopies");
+      case "copies":
+        s.copies = Number(number);
+        return this.go(!s.summed && this.canChooseSides() ? "sides" : "confirm");
+      case "oneSide": case "bothSides":
+        s.twoSided = name === "bothSides";
+        return this.go("confirm");
       case "yes": return this.makeOrder();
-      case "change": {
-        s.stage = "change";
-        return this.say('What should I change? For example: "page 4 colour", "dont print 5" or "3 copies".', []);
-      }
+      case "change": return this.go("change");
+      case "changePages": return this.go("colour");
+      case "changeCopies": return this.go("copies");
+      case "changeSides": return this.go("sides");
       case "cancel": return this.cancel();
-      case "upi": case "counter": return this.pay(action);
+      case "upi": case "counter": return this.pay(name);
+      default: throw new Error(`Unknown action ${action}`);
     }
   }
 
-  private answerMode(mode: Mode): Reply {
-    return this.state.pending ? this.settle({ [this.state.pending.missing]: mode }) : this.apply({ kind: "change", mode });
+  private go(stage: Stage, note = ""): Reply {
+    this.state.stage = stage;
+    return this.ask(note);
   }
 
-  // ---- Choosing pages ----
+  // ---- Pages and colour ----
 
-  private apply(change: Change): Reply {
+  private setColour(colour: number[]): Reply {
+    this.state.colour = colour;
+    return this.go(this.state.summed ? "confirm" : "copies");
+  }
+
+  /** Other pages can change what should be colour, so that is asked again. */
+  private setPages(pages: number[]): Reply {
+    this.state.pages = pages;
+    this.state.colour = null;
+    return this.go("colour");
+  }
+
+  private togglePage(page: number): Reply {
     const s = this.state;
-    if (change.onlyColour && this.found().length && this.found().length < s.open.length) return this.useFound(change);
-    if (change.copies !== undefined) s.copies = change.copies;
-    if (change.twoSided !== undefined) s.twoSided = change.twoSided;
-    let colour = new Set(s.colour), bw = new Set(s.bw), open = new Set(s.open);
-    const put = (page: number, mode: Mode | "open") => {
-      for (const set of [colour, bw, open]) set.delete(page);
-      if (mode !== "skip") ({ colour, bw, open })[mode].add(page);
-    };
-    if (change.mode) {
-      // Only the pages that still wait for an answer, or else every chosen page.
-      const pages = open.size ? [...open] : [...colour, ...bw];
-      if (change.mode === "skip" && (pages.length === colour.size + bw.size + open.size)) return this.again(`Which pages should I leave out? ${typeHelp}.`, false);
-      for (const page of pages) put(page, change.mode);
-    }
-    if (change.rest) {
-      const known = new Set([...colour, ...bw]);
-      for (const page of allPages(this.file)) if (!known.has(page)) put(page, change.rest);
-      s.named = true;
-    }
-    const p = change.pages;
-    const everyPage = p && s.open.length && s.colour.length + s.bw.length ? [p.colour, p.bw].findIndex((pages) => pages.length === this.file.page_count) : -1;
-    if (everyPage >= 0) { // "all black" as the answer to "What about pages 2-10?"
-      for (const page of s.open) put(page, everyPage ? "bw" : "colour");
-    } else if (p) {
-      const named = [...p.colour, ...p.bw, ...p.plain];
-      // "Print all pages" and "front page colour" in two messages mean the same as in one.
-      const wasPlain = s.named && !p.only && !s.colour.length && !s.bw.length ? s.open : p.plain;
-      if (named.length && (p.only || !s.named)) { colour = new Set(); bw = new Set(); open = new Set(); }
-      const before = new Set([...colour, ...bw]);
-      for (const page of p.plain) if (!before.has(page)) put(page, p.colour.length ? "bw" : "open"); // "print 1-10, colour 3"
-      for (const page of p.bw) put(page, "bw");
-      for (const page of p.colour) put(page, "colour");
-      for (const page of p.skip) put(page, "skip");
-      if (colour.size && [...colour, ...bw].every((page) => wasPlain.includes(page))) for (const page of [...open]) put(page, "bw");
-      // "Front page colour" and nothing else: ask about the other pages.
-      if (p.alone && !s.named && p.colour.length + p.bw.length) for (const page of allPages(this.file)) if (!colour.has(page) && !bw.has(page) && !p.skip.includes(page)) put(page, "open");
-      s.named = true;
-    }
-    if (!colour.size && !bw.size && !open.size) return this.again("Then nothing is left to print. Which pages do you want?", false);
-    [s.colour, s.bw, s.open] = [sorted(colour), sorted(bw), sorted(open)];
-    return this.askNext(p?.twice.length ? `You listed ${namePages(p.twice)} twice, so ${p.twice.length === 1 ? "it is" : "they are"} in colour.` : "");
+    const draft = s.draft.includes(page) ? s.draft.filter((other) => other !== page) : sorted([...s.draft, page]);
+    if (s.stage === "leaveOut" && !draft.length) return this.ask("At least one page must stay.");
+    s.draft = draft;
+    return this.ask();
   }
 
-  /** The chosen pages that seem to have colour. Empty if there are none or it is not known. */
+  /** Too many pages for a list, so the student types the numbers. */
+  private typesPages(): boolean {
+    const s = this.state;
+    return (s.stage === "pickColour" && s.pages.length > tapLimit) || (s.stage === "leaveOut" && this.file.page_count > tapLimit);
+  }
+
+  private typedPages(text: string): Reply {
+    const s = this.state;
+    const read = readPages(text, this.file.page_count);
+    if (s.stage === "pickColour") {
+      const colour = read && !read.skip.length ? (read.colour.length ? read.colour : read.bw.length ? [] : read.plain) : [];
+      if (colour.length && colour.every((page) => s.pages.includes(page))) return this.setColour(colour);
+    } else if (read && !read.colour.length && !read.bw.length && !(read.skip.length && read.plain.length)) {
+      const left = [...read.skip, ...read.plain];
+      const pages = allPages(this.file).filter((page) => !left.includes(page));
+      if (left.length && pages.length) return this.setPages(pages);
+      if (left.length) return this.ask("At least one page must stay.");
+    }
+    return this.ask("I could not use that, so nothing has changed.");
+  }
+
+  /** The pages to print that seem to have colour. Empty if there are none or it is not known. */
   private found(): number[] {
     if (!this.file.colour_found) return [];
     const found = new Set(parsePages(this.file.colour_found, this.file.page_count));
-    return this.state.open.filter((page) => found.has(page));
+    return this.state.pages.filter((page) => found.has(page));
   }
 
-  private useFound(change?: Change): Reply {
-    const colour = this.found();
-    return this.apply({
-      ...change, kind: "change", mode: undefined!, onlyColour: false,
-      pages: { colour, bw: this.state.open.filter((page) => !colour.includes(page)), skip: [], plain: [], twice: [], only: false, alone: false },
-    });
+  private price(colour: number[], copies = this.state.copies): number {
+    return this.shop.quote({ fileId: this.file.id, pages: formatPages(this.state.pages), colourPages: formatPages(colour), copies }).total;
   }
 
-  private price(colour: number[], pages: number[]): number {
-    return this.shop.quote({ fileId: this.file.id, pages: formatPages(pages), colourPages: formatPages(colour), copies: this.state.copies }).total;
-  }
-
-  /** Asks whatever is still missing. */
-  askNext(note = ""): Reply {
+  private canChooseSides(): boolean {
     const s = this.state;
-    if (s.open.length && (s.colour.length || s.bw.length)) {
-      s.stage = "choose";
-      const chosen = [note, s.colour.length && `Colour: ${namePages(s.colour)}`, s.bw.length && `Black and white: ${namePages(s.bw)}`].filter(Boolean);
-      return this.say(`${chosen.join("\n")}\nWhat about ${namePages(s.open)}?`, [["answerColour", "Colour"], ["answerBw", "Black and white"], ["answerSkip", "Not printed"]]);
+    return s.pages.length > 1 && this.shop.canPrintTwoSided(s.colour!.length > 0);
+  }
+
+  // ---- What we ask ----
+
+  /** Asks the current question. The note comes before it. */
+  ask(note = ""): Reply {
+    const s = this.state;
+    if (s.orderId !== null) {
+      const order = this.shop.order(s.orderId);
+      if (s.stage !== "pay" || order.state !== "waiting") return this.say([note, this.progress(order)]);
     }
-    if (s.open.length) {
-      s.stage = "choose";
-      return this.askColour(note);
+    switch (s.stage) {
+      case "colour": return this.askColour(note);
+      case "customize": return this.askCustom(note);
+      case "pickColour": case "leaveOut": return this.typesPages() ? this.askNumbers(note) : this.askTaps(note);
+      case "copies": return this.say([note, `How many copies? One copy is ${rupees(this.price(s.colour!, 1))}.`], [["copies-1", "1 copy"], ["copies-2", "2 copies"], ["more", "More"]]);
+      case "moreCopies": return this.sayList([note, "How many copies? For any other number, ask at the counter."], "Choose copies",
+        [3, 4, 5, 6, 7, 8, 9, 10, 20, 50].map((n) => [`copies-${n}`, copiesText(n), rupees(this.price(s.colour!, n))]));
+      case "sides": return this.say([note, "Print on one side of the paper, or on both sides? The price is the same."], [["oneSide", "One side"], ["bothSides", "Both sides"]]);
+      case "confirm": return this.askConfirm(note);
+      case "change": return this.askChange(note);
+      case "pay": return this.askPayment(note);
+      default: return this.say([note, "This chat was cancelled. Send the file again to start over."]);
     }
-    s.stage = "confirm";
-    return this.askConfirm(note);
   }
 
   private askColour(note: string): Reply {
     const s = this.state;
-    const count = this.file.page_count;
-    const found = this.found();
+    const count = this.file.page_count, found = this.found();
     const lines = [note, `${this.file.name.slice(-60)} has ${count} page${count === 1 ? "" : "s"}.`];
-    if (s.named || s.copies > 1 || s.twoSided) {
-      lines.push(`You chose ${namePages(s.open)}, ${copiesText(s.copies)}${s.twoSided ? ", both sides" : ""}.`);
-    }
+    if (s.pages.length < count) lines.push(`I will print ${namePages(s.pages)}.`);
     if (this.file.colour_found !== null) {
-      lines.push(!found.length ? "I found no colour in it." : found.length === s.open.length ? `${found.length === 1 ? "The page has" : "All of these pages have"} colour.`
+      lines.push(!found.length ? "I found no colour." : found.length === s.pages.length ? (found.length === 1 ? "It has colour." : "All of these pages have colour.")
         : `${upper(namePages(found))} ${found.length === 1 ? "has" : "have"} colour.`);
     }
-    lines.push(`All black and white: ${rupees(this.price([], s.open))}`, `All colour: ${rupees(this.price(s.open, s.open))}`, "Or choose Customize.");
-    return this.say(lines.join("\n"), [["allBw", "All black and white"], ["allColour", "All colour"], ["customize", "Customize"]]);
+    lines.push(`All black and white: ${rupees(this.price([]))}`, `All colour: ${rupees(this.price(s.pages))}`);
+    if (s.copies > 1) lines.push(`These prices are for ${copiesText(s.copies)}.`);
+    lines.push(count > 1 ? "To mix them or leave out pages, tap Customize." : "Which one do you want?");
+    return this.say(lines, [["allBw", "All black and white"], ["allColour", "All colour"], ...(count > 1 ? [["customize", "Customize"] as const] : [])]);
   }
 
-  private askCustom(): Reply {
+  private askCustom(note: string): Reply {
     const s = this.state;
-    const found = this.found();
-    if (!found.length || found.length === s.open.length) { // then "colour pages only" is the same as a button before
-      s.stage = "type";
-      return this.say(`${typeHelp}.`, []);
+    const found = this.found(), rest = "the rest black and white";
+    const rows: [string, string, string][] = [];
+    if (s.pages.length > 1) {
+      if (s.pages[0] === 1) rows.push(["front", "Front page in colour", `Page 1 in colour, ${rest}. ${rupees(this.price([1]))}`]);
+      if (found.length && found.length < s.pages.length && !(found.length === 1 && found[0] === 1)) {
+        const names = namePages(found).length <= 24 ? upper(namePages(found)) : `${found.length} pages`;
+        rows.push(["found", "Colour pages in colour", `${names} in colour, ${rest}. ${rupees(this.price(found))}`]);
+      }
+      rows.push(["pickColour", "Choose colour pages", s.pages.length > tapLimit ? "Type the page numbers you want in colour" : "Tap the pages you want in colour"]);
     }
-    return this.say(`Colour pages only: ${namePages(found)} in colour and the rest black and white, ${rupees(this.price(found, s.open))}.\nOr type your own choice.`,
-      [["found", "Colour pages only"], ["type", "Type my choice"]]);
+    rows.push(["leaveOut", "Leave out pages", "Do not print some of the pages"], ["back", "Go back", "All black and white, or all colour"]);
+    return this.sayList([note, "How should I print it?"], "See options", rows);
+  }
+
+  private askTaps(note: string): Reply {
+    const s = this.state;
+    if (s.stage === "leaveOut") {
+      const left = allPages(this.file).filter((page) => !s.draft.includes(page));
+      return this.sayList([note, `Print: ${namePages(s.draft)}`, left.length && `Leave out: ${namePages(left)}`, "Tap a page to change it. Tap Done when it is right."], "Choose pages", [
+        ...allPages(this.file).map((page): [string, string, string] => (s.draft.includes(page)
+          ? [`page-${page}`, `Page ${page}: print`, "Tap to leave it out"] : [`page-${page}`, `Page ${page}: left out`, "Tap to print it"])),
+        ["pagesDone", "Done", `Print ${namePages(s.draft)}`]]);
+    }
+    const bw = s.pages.filter((page) => !s.draft.includes(page));
+    return this.sayList([note, s.draft.length && `Colour: ${namePages(s.draft)}`, bw.length && `Black and white: ${namePages(bw)}`, "Tap a page to change it. Tap Done when it is right."], "Choose pages", [
+      ...s.pages.map((page): [string, string, string] => (s.draft.includes(page)
+        ? [`page-${page}`, `Page ${page}: colour`, "Tap for black and white"] : [`page-${page}`, `Page ${page}: black`, "Tap for colour"])),
+      ["pagesDone", "Done", `${s.draft.length || "No"} ${s.draft.length === 1 ? "page" : "pages"} in colour. ${rupees(this.price(s.draft))}`]]);
+  }
+
+  private askNumbers(note: string): Reply {
+    const s = this.state;
+    const colour = s.stage === "pickColour", count = this.file.page_count;
+    const from = colour ? s.pages : allPages(this.file); // more than 9, so the example always fits
+    const example = formatPages([from[0]!, from[1]!, from[2]!, from[6]!]).replaceAll(",", ", ");
+    return this.say([
+      note, `Your file has ${count} pages.`, colour && s.pages.length < count && `I will print ${namePages(s.pages)}.`,
+      `Type the numbers of the pages ${colour ? "you want in colour" : "to leave out"}, such as "${example}".`,
+      colour && "The rest will be black and white.",
+    ], [...(!colour && s.pages.length < count ? [["everyPage", "Print all pages"] as const] : []), ["back", "Go back"]]);
   }
 
   private askConfirm(note: string): Reply {
     const s = this.state;
-    const pages = sorted([...s.colour, ...s.bw]);
+    const colour = s.colour!, bw = s.pages.filter((page) => !colour.includes(page));
     const lines = [note];
-    if (s.twoSided && pages.length > 1 && !this.shop.canPrintTwoSided(s.colour.length > 0)) {
+    if (s.twoSided && !this.canChooseSides()) {
       s.twoSided = false;
-      lines.push("Sorry, this shop cannot print these pages on both sides, so they are on one side.");
+      if (s.pages.length > 1) lines.push("This shop cannot print these pages on both sides, so they are on one side.");
     }
-    s.total = this.price(s.colour, pages);
-    const left = allPages(this.file).filter((page) => !pages.includes(page));
-    if (s.colour.length) lines.push(`Colour: ${namePages(s.colour)}`);
-    if (s.bw.length) lines.push(`Black and white: ${namePages(s.bw)}`);
+    s.summed = true;
+    s.total = this.price(colour);
+    const left = allPages(this.file).filter((page) => !s.pages.includes(page));
+    if (colour.length) lines.push(`Colour: ${namePages(colour)}`);
+    if (bw.length) lines.push(`Black and white: ${namePages(bw)}`);
     if (left.length) lines.push(`Not printed: ${namePages(left)}`);
     lines.push(`${copiesText(s.copies)}, ${s.twoSided ? "both sides" : "one side"}`, `Total: ${rupees(s.total)}`, "Is this right?");
-    return this.say(lines.join("\n"), [["yes", "Yes, correct"], ["change", "Change"], ["cancel", "Cancel"]]);
+    return this.say(lines, [["yes", "Yes, correct"], ["change", "Change"], ["cancel", "Cancel"]]);
+  }
+
+  private askChange(note: string): Reply {
+    const s = this.state;
+    return this.sayList([note, "What do you want to change?"], "See options", [
+      ["changePages", "Colour and pages", "Choose colour again, or leave out pages"], ["changeCopies", "Copies", `Now ${copiesText(s.copies)}`],
+      ...(this.canChooseSides() ? [["changeSides", "Sides", `Now ${s.twoSided ? "both sides" : "one side"}`] as [string, string, string]] : []),
+      ["back", "Change nothing", "Go back to the total"]]);
+  }
+
+  private askPayment(note: string): Reply {
+    const order = this.shop.order(this.state.orderId!);
+    return this.say([note, `This is order #${order.id}.`, `How will you pay ${rupees(order.total)}?`], [["upi", "UPI QR"], ["counter", "Pay at counter"], ["cancel", "Cancel"]]);
   }
 
   // ---- The order ----
 
   private makeOrder(): Reply {
     const s = this.state;
-    const pages = sorted([...s.colour, ...s.bw]);
-    if (this.price(s.colour, pages) !== s.total) return this.askConfirm("The shop changed its prices.");
+    if (this.price(s.colour!) !== s.total) return this.ask("The shop changed its prices.");
     const order = this.shop.createOrder({
       fileId: this.file.id, customer: this.row.customer, phone: this.row.phone, trusted: !!this.row.trusted,
-      pages: formatPages(pages), colourPages: formatPages(s.colour), copies: s.copies, twoSided: s.twoSided && pages.length > 1,
+      pages: formatPages(s.pages), colourPages: formatPages(s.colour!), copies: s.copies, twoSided: s.twoSided && this.canChooseSides(),
     }, Date.now(), true);
     s.orderId = order.id;
-    s.stage = "pay";
-    return this.askPayment(order, `Thank you. This is order #${order.id}.`);
-  }
-
-  private askPayment(order: OrderRow, note: string): Reply {
-    return this.say(`${note}\nHow will you pay ${rupees(order.total)}?`, [["upi", "UPI QR"], ["counter", "Pay at counter"]]);
-  }
-
-  private typedPayment(plain: string): Reply {
-    if (readMessage(plain, this.file.page_count).kind === "cancel") return this.act("cancel");
-    const words = plain.split(/[^\p{L}]+/u);
-    const upi = words.some((w) => ["upi", "qr", "online", "gpay", "phonepe", "paytm", "bhim"].includes(w));
-    const counter = words.some((w) => ["counter", "cash", "nakad"].includes(w));
-    // Words such as "already" or "not" mean that this is not a simple choice.
-    const other = words.some((w) => ["paid", "done", "not", "no", "nahi", "dont", "free"].includes(w));
-    return upi !== counter && !other ? this.act(upi ? "upi" : "counter") : this.again("");
+    return this.go("pay", "Thank you.");
   }
 
   private pay(how: "upi" | "counter"): Reply {
@@ -373,22 +373,21 @@ class Chat {
     const order = this.shop.choosePayment(s.orderId!, how);
     s.stage = "done";
     if (order.state !== "waiting") {
-      return this.say(order.state === "printing" && !order.paid_at ? `We are printing order #${order.id} now. Pay ${rupees(order.total)} when you collect it.` : this.progress(order), []);
+      return this.say([order.state === "printing" && !order.paid_at ? `We are printing order #${order.id} now. Pay ${rupees(order.total)} when you collect it.` : this.progress(order)]);
     }
-    if (how === "counter") return this.say(`Please pay ${rupees(order.total)} at the counter and say order #${order.id}. We print it after that.`, []);
-    if (!this.shop.settings().qr_type) return this.say(`Please ask for the UPI QR at the counter and pay ${rupees(order.total)} for order #${order.id}. We print it after that.`, []);
-    return this.say(`Pay ${rupees(order.total)} with this QR for order #${order.id}. The shop checks the payment, then prints.`, [], true);
+    if (how === "counter") return this.say([`Please pay ${rupees(order.total)} at the counter and say order #${order.id}. We print it after that.`]);
+    if (!this.shop.settings().qr_type) return this.say([`Please ask for the UPI QR at the counter and pay ${rupees(order.total)} for order #${order.id}. We print it after that.`]);
+    return { ...this.say([`Pay ${rupees(order.total)} with this QR for order #${order.id}. The shop checks the payment, then prints.`]), showQr: true };
   }
 
   private cancel(): Reply {
     const s = this.state;
     if (s.orderId !== null) {
-      const order = this.shop.order(s.orderId);
-      if (order.state !== "waiting") return this.again("");
-      this.shop.cancel(order.id);
+      if (this.shop.order(s.orderId).state !== "waiting") return this.ask();
+      this.shop.cancel(s.orderId);
     }
     s.stage = "closed";
-    return this.say("Cancelled. Nothing will be printed. Send the file again to start over.", []);
+    return this.say(["Cancelled. Nothing will be printed. Send the file again to start over."]);
   }
 
   private progress(order: OrderRow): string {
@@ -404,45 +403,39 @@ class Chat {
 
   // ---- Replies ----
 
-  /** Repeats the current question, without changing anything the student chose. */
-  again(note: string, repeat = true): Reply {
-    const s = this.state;
-    const order = s.orderId === null ? null : this.shop.order(s.orderId);
-    if (order && (s.stage === "done" || order.state === "cancelled")) return this.say(`${note}\n${this.progress(order)}`, []);
-    if (order) return this.askPayment(order, `${note}\nThis is order #${order.id}.`);
-    if (s.stage === "closed") return this.say(`${note}\nThis chat was cancelled. Send the file again to start over.`, []);
-    if (!repeat) return this.say(note, s.buttons.map((b) => [b.action, b.title])); // the question says what is needed
-    if (s.pending) return this.settle({});
-    switch (s.stage) {
-      case "customize": return this.askCustom();
-      case "type": return this.say(`${note}\n${typeHelp}.`, []);
-      default: return this.askNext(note); // also shows the choice again after "Change"
-    }
-  }
-
-  private say(text: string, buttons: [Action, string][], showQr = false): Reply {
+  private say(lines: (string | false | 0)[], buttons: (readonly [string, string])[] = [], list: Reply["list"] = null): Reply {
     const s = this.state;
     s.step++;
-    s.buttons = buttons.map(([action, title]) => ({ action, title }));
+    s.options = [...buttons.map(([action]) => action), ...(list?.rows ?? []).map((row) => row.id)];
     this.shop.saveChat({ ...this.row, state: JSON.stringify(s) });
-    return { text: text.trim(), buttons: s.buttons.map((b) => ({ id: `${s.step}:${b.action}`, title: b.title })), showQr, choice: s.stage === "closed" ? null : this.choice() };
-  }
-
-  private choice(): Choice {
-    const s = this.state;
-    const pages = sorted([...s.colour, ...s.bw]);
-    // An order keeps the price it was made with.
-    const q = s.orderId !== null ? this.shop.order(s.orderId)
-      : pages.length && !s.open.length ? this.shop.quote({ fileId: this.file.id, pages: formatPages(pages), colourPages: formatPages(s.colour), copies: s.copies }) : null;
-    const price = q && ("bw_count" in q
-      ? { bwCount: q.bw_count, colourCount: q.colour_count, bw: q.bw_count * q.bw_price, colour: q.colour_count * q.colour_price, total: q.total }
-      : { bwCount: q.bwCount, colourCount: q.colourCount, bw: q.bwCount * q.bwPrice, colour: q.colourCount * q.colourPrice, total: q.total });
-    const list = (some: number[]) => (some.length ? formatPages(some) : "");
+    const id = (action: string) => `${s.step}:${action}`;
     return {
-      file: this.file.name, pageCount: this.file.page_count, colour: list(s.colour), bw: list(s.bw), open: list(s.open),
-      copies: s.copies, twoSided: s.twoSided, price,
+      text: lines.filter(Boolean).join("\n"), buttons: buttons.map(([action, title]) => ({ id: id(action), title })),
+      list: list && { ...list, rows: list.rows.map((row) => ({ ...row, id: id(row.id) })) }, showQr: false, choice: this.choice(),
     };
   }
-}
 
-const upper = (text: string) => text[0]!.toUpperCase() + text.slice(1);
+  /** Each row is an action, a title and a description. */
+  private sayList(lines: (string | false | 0)[], button: string, rows: [string, string, string][]): Reply {
+    return this.say(lines, [], { button, rows: rows.map(([id, title, description]) => ({ id, title, description })) });
+  }
+
+  private choice(): Choice | null {
+    const s = this.state;
+    if (s.stage === "closed") return null;
+    const pages = s.stage === "leaveOut" ? s.draft : s.pages;
+    const picked = s.stage === "leaveOut" ? null : s.stage === "pickColour" && !this.typesPages() ? s.draft : s.colour;
+    const list = (some: number[]) => (some.length ? formatPages(some) : "");
+    const shown = {
+      file: this.file.name, pageCount: this.file.page_count, copies: s.copies, twoSided: s.twoSided,
+      colour: list(picked ?? []), bw: picked ? list(pages.filter((page) => !picked.includes(page))) : "", open: picked ? "" : list(pages),
+    };
+    if (s.orderId !== null) { // an order keeps the price it was made with
+      const o = this.shop.order(s.orderId);
+      return { ...shown, price: { bwCount: o.bw_count, colourCount: o.colour_count, bw: o.bw_count * o.bw_price, colour: o.colour_count * o.colour_price, total: o.total } };
+    }
+    if (!picked) return { ...shown, price: null };
+    const q = this.shop.quote({ fileId: this.file.id, pages: formatPages(pages), colourPages: list(picked), copies: s.copies });
+    return { ...shown, price: { bwCount: q.bwCount, colourCount: q.colourCount, bw: q.bwCount * q.bwPrice, colour: q.colourCount * q.colourPrice, total: q.total } };
+  }
+}

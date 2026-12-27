@@ -254,14 +254,15 @@ function card(o) {
 const menu = $("#menu");
 function showMenu(from, items) {
   menu.replaceChildren(...items.map((item) => {
-    const row = button(item.label, () => { menu.hidePopover(); item.run(); });
+    const row = h("button", { type: "button", onclick: () => { menu.hidePopover(); item.run(); } }, h("span", { textContent: item.label }), item.note && h("small", { textContent: item.note }));
     row.setAttribute("role", "menuitem");
     return row;
   }));
   menu.showPopover();
   const at = from.getBoundingClientRect();
   menu.style.left = `${Math.max(8, at.right - menu.offsetWidth)}px`;
-  menu.style.top = `${at.bottom + 4 + menu.offsetHeight > innerHeight ? at.top - menu.offsetHeight - 4 : at.bottom + 4}px`;
+  const top = at.bottom + 4 + menu.offsetHeight > innerHeight ? at.top - menu.offsetHeight - 4 : at.bottom + 4;
+  menu.style.top = `${Math.max(8, top)}px`; // a long list may cover its button
   menu.firstChild.focus();
 }
 menu.onkeydown = (event) => {
@@ -553,7 +554,7 @@ function newChat() {
   $("#chat-start-help").textContent = "Fill this in before the first message.";
   $("#chat-file").hidden = false;
   for (const input of chatStart.querySelectorAll("input")) input.disabled = false;
-  chatLog.replaceChildren(h("p", { className: "empty", textContent: "Send a file, or type what a student would write, for example “print all the pages, front page in colour”." }));
+  chatLog.replaceChildren(h("p", { className: "empty", textContent: "Send a PDF, Word file or photo, as a student would. The shop answers with choices to tap." }));
   showChoice(null);
 }
 $("#chat-again").onclick = () => { newChat(); $("#chat-text").focus(); };
@@ -566,7 +567,7 @@ function showChoice(c) {
   box.replaceChildren(...[
     h("strong", { textContent: c.file }),
     sheets(decided, c.colour, { open: c.open, big: true, max: 26 }),
-    open > 0 && h("p", { className: "soft", textContent: decided ? `Colour or black and white is not chosen yet for ${count(open, "page")}.` : "Colour or black and white is not chosen yet." }),
+    open > 0 && h("p", { className: "soft", textContent: "Colour or black and white is not chosen yet." }),
     rows(c.price && colourRow(c.price.colourCount, c.price.colour), c.price && bwRow(c.price.bwCount, c.price.bw), copiesRow(c.copies, c.twoSided), c.price && ["Total", money(c.price.total), "total"]),
     h("p", { className: "soft", textContent: "Nothing prints until the student confirms and the order is paid. Students you trust can print first and pay at the counter, up to your limit." }),
   ].filter(Boolean));
@@ -584,12 +585,20 @@ function addMessage(who, ...content) {
 /** The total stands out, as in the approved design. */
 const say = (text) => h("p", {}, ...text.split(/^(Total: .*)$/m).map((part, i) => (i % 2 ? h("strong", { textContent: part }) : part)));
 
-function showReplies(replies) {
+function showReplies(replies, tapped = false) {
   for (const reply of replies) {
     for (const old of chatLog.querySelectorAll(".choices")) old.classList.add("old");
     const message = addMessage("shop", say(reply.text), reply.showQr && h("img", { src: `/api/qr?${Date.now()}`, alt: "UPI QR code of the shop", onload: toEnd }));
     // Old buttons stay, as they do on a phone. The server ignores them safely.
-    if (reply.buttons.length) message.append(h("div", { className: "choices" }, ...reply.buttons.map((b) => button(b.title, () => sendChat({ button: b.id }, b.title)))));
+    const send = (choice) => sendChat({ button: choice.id }, choice.title);
+    const choices = h("div", { className: "choices" }, ...reply.buttons.map((b) => button(b.title, () => send(b))));
+    if (reply.list) { // as in WhatsApp: one button that opens the rows
+      const open = h("button", { type: "button", onclick: () => showMenu(open, reply.list.rows.map((row) => ({ label: row.title, note: row.description, run: () => send(row) }))) }, icon("i-list"), reply.list.button);
+      open.setAttribute("aria-haspopup", "menu");
+      choices.append(open);
+    }
+    if (choices.children.length) message.append(choices);
+    if (tapped) (choices.children[0] ?? $("#chat-text")).focus({ preventScroll: true }); // the next choice, also with the keyboard
     showChoice(reply.choice);
     toEnd();
   }
@@ -615,7 +624,7 @@ async function sendChat(body, shown) {
   addMessage("student", say(shown));
   try {
     const { replies } = await api("POST", `/api/chats/${id}/messages`, body);
-    if (id === chatId) showReplies(replies);
+    if (id === chatId) showReplies(replies, "button" in body);
     refresh();
   } catch (problem) { if (id === chatId) chatError(problem.message); }
   finally { if (id === chatId) chatBusy = false; }

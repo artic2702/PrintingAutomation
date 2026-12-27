@@ -19,7 +19,7 @@ export type OrderRow = {
 export type PayBy = "upi" | "counter";
 type JobRow = { id: number; shop_id: number; order_id: number; state: string };
 export type ChatRow = { id: string; file_id: string; customer: string; phone: string; trusted: number; state: string };
-export type WaitingChat = Omit<ChatRow, "file_id" | "state"> & { text: string };
+export type WaitingChat = Omit<ChatRow, "file_id" | "state">;
 type Input = Record<string, unknown>;
 
 const day = 24 * 60 * 60 * 1000;
@@ -277,11 +277,11 @@ export class Shop {
   }
 
   saveWaitingChat(chat: WaitingChat, now = Date.now()) {
-    this.db.prepare(`INSERT INTO waiting_chats (id, shop_id, customer, phone, trusted, text, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT (id) DO UPDATE SET text = excluded.text`).run(chat.id, this.id, chat.customer, chat.phone, chat.trusted, chat.text, now);
+    this.db.prepare(`INSERT INTO waiting_chats (id, shop_id, customer, phone, trusted, text, created_at) VALUES (?, ?, ?, ?, ?, '', ?)`)
+      .run(chat.id, this.id, chat.customer, chat.phone, chat.trusted, now);
   }
   waitingChat(id: string): WaitingChat | undefined {
-    return this.db.prepare("SELECT id, customer, phone, trusted, text FROM waiting_chats WHERE id = ? AND shop_id = ?").get(id, this.id) as WaitingChat | undefined;
+    return this.db.prepare("SELECT id, customer, phone, trusted FROM waiting_chats WHERE id = ? AND shop_id = ?").get(id, this.id) as WaitingChat | undefined;
   }
   deleteWaitingChat(id: string) {
     this.db.prepare("DELETE FROM waiting_chats WHERE id = ? AND shop_id = ?").run(id, this.id);

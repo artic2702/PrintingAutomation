@@ -60,7 +60,7 @@ try {
     console.log(`ok  ${name}: uploaded, previewed, priced Rs ${rupees}, paid, printed to ${parts} file(s), completed (order ${order.id})`);
   }
 
-  // From a student's message to pages: each printed part must be all colour or all grey.
+  // From a student's taps to pages: each printed part must be all colour or all grey. "type:" is typed.
   const chatOrder = async (text: string, steps: (string | RegExp)[], parts: [string, number, boolean][], name = "Lab record.pdf", found = "3,7-8") => {
     const file = await upload(name);
     assert.equal(file.colourPages, found);
@@ -69,8 +69,9 @@ try {
     let reply = chat.replies[0];
     for (const step of steps) {
       if (step instanceof RegExp) { assert.match(reply.text, step); continue; }
-      const button = reply.buttons.find((b: any) => b.title === step);
-      reply = (await call("POST", `/api/chats/${chat.id}/messages`, button ? { button: button.id } : { text: step })).replies[0];
+      const button = [...reply.buttons, ...(reply.list?.rows ?? [])].find((b: any) => b.title === step);
+      assert.ok(button || step.startsWith("type:"), `no "${step}" in: ${JSON.stringify(reply)}`);
+      reply = (await call("POST", `/api/chats/${chat.id}/messages`, button ? { button: button.id } : { text: step.slice(5) })).replies[0];
     }
     const id = Number(/order #(\d+)/i.exec(reply.text)![1]);
     assert.equal((await find(id)).state, "waiting");
@@ -87,13 +88,15 @@ try {
     await call("POST", `/api/orders/${id}/handed-over`, {});
     console.log(`ok  chat ${JSON.stringify(text)} ${steps.filter((s) => typeof s === "string").join(" > ")}: ${parts.map((p) => p[0]).join(", ")} (order ${id})`);
   };
-  await chatOrder("3 and 7 to 8 colored and 1 to 2 non colored and 8 to 9 non colored", [/Not printed: pages 4-6 and 10/, /Total: ₹36/, "Yes, correct", "Pay at counter"],
+  const pay = ["1 copy", "Yes, correct"];
+  await chatOrder("print me the pdf coloured 20 pages", [/has 10 pages\.\nPages 3 and 7-8 have colour\.\nAll black and white: ₹20\nAll colour: ₹100/, "Customize", "Leave out pages", "type:4-6, 10",
+    /I will print pages 1-3 and 7-9/, "Customize", "Choose colour pages", "Page 3: black", "Page 7: black", "Page 8: black", "Done", ...pay, "Pay at counter"],
     [["1-2 grey", 2, false], ["3 and 7-8 colour", 3, true], ["9 grey", 1, false]]);
-  await chatOrder("", [/All black and white: ₹20\nAll colour: ₹100/, "Customize", /₹44/, "Colour pages only", "Yes, correct", "UPI QR"],
+  await chatOrder("", ["Customize", "Colour pages in colour", "1 copy", /Total: ₹44/, "Yes, correct", "UPI QR"],
     [["1-2 grey", 2, false], ["3 colour", 1, true], ["4-6 grey", 3, false], ["7-8 colour", 2, true], ["9-10 grey", 2, false]]);
-  await chatOrder("", [/All black and white/, "print me all the pages and front page should be coloured", /Colour: page 1\nBlack and white: pages 2-10\n[^]*Total: ₹28/, "Yes, correct", "UPI QR"],
+  await chatOrder("", ["Customize", "Front page in colour", "1 copy", /Colour: page 1\nBlack and white: pages 2-10\n[^]*Total: ₹28/, "Yes, correct", "UPI QR"],
     [["1 colour", 1, true], ["2-10 grey", 9, false]], "Colour cover.pdf", "1,3,7-8");
-  await chatOrder("all black and white", ["haan", "cash"], [["1-10 grey", 10, false]]);
+  await chatOrder("", ["All black and white", "type:all colour", /Please tap/, ...pay, "type:cash", /How will you pay ₹20/, "Pay at counter"], [["1-10 grey", 10, false]]);
 
   const trusted = await call("POST", "/api/orders", { fileId: (await upload("photo.jpg")).id, customer: "Test trusted", copies: 10, colourPages: "1", trusted: true });
   assert.equal(trusted.total, 10000);
