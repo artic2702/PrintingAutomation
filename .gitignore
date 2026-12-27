@@ -1,0 +1,21 @@
+# Built programs
+*.exe
+*.test
+*.out
+
+# Third-party tools kept locally (SumatraPDF, Go)
+tools/
+
+# This computer's printer setup
+config.json
+
+# Secrets
+.env
+.env.*
+*.pem
+*.key
+*.pfx
+secrets*
+
+# Customer documents must never be committed
+*.pdf
