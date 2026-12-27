@@ -1,0 +1,51 @@
+:root { --ink: #1d2733; --soft: #5a6675; --line: #d5dbe2; --page: #f4f6f8; --main: #14603f; --bad: #a3261b; }
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; font: 16px/1.45 "Segoe UI", system-ui, sans-serif; color: var(--ink); background: var(--page); }
+header { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; padding: 14px 20px; background: #fff; border-bottom: 1px solid var(--line); }
+h1 { font-size: 1.25rem; margin: 0 auto 0 0; }
+h2 { font-size: 1.15rem; margin: 0 0 12px; }
+h3 { font-size: 1rem; margin: 18px 0 6px; }
+input, select, button { font: inherit; color: inherit; padding: 8px 12px; border: 1px solid #8b96a3; border-radius: 6px; background: #fff; }
+#search { flex: 0 1 340px; }
+button { cursor: pointer; }
+button:hover { background: #edf0f3; }
+button.main { background: var(--main); border-color: var(--main); color: #fff; }
+button.main:hover { background: #0f4a30; }
+button:disabled { opacity: .5; cursor: not-allowed; }
+:focus-visible { outline: 3px solid #2f7fd1; outline-offset: 1px; }
+#notice { margin: 0; padding: 10px 20px; background: #fff3cd; border-bottom: 1px solid #e3cf8a; }
+#notice.bad { background: #fde4e1; border-color: #eeb5ae; }
+#numbers { display: flex; flex-wrap: wrap; gap: 8px 36px; padding: 16px 20px 4px; }
+#numbers div { display: flex; flex-direction: column; color: var(--soft); }
+#numbers strong { font-size: 1.5rem; color: var(--ink); }
+#columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(215px, 1fr)); gap: 16px; padding: 16px 20px; align-items: start; }
+#columns h2 { margin: 0 0 8px; }
+.empty { color: var(--soft); margin: 0; }
+.order { background: #fff; border: 1px solid var(--line); border-radius: 8px; padding: 12px; margin-bottom: 10px; overflow-wrap: anywhere; }
+.order.held { border-color: var(--bad); }
+.order p { margin: 2px 0; }
+.top { display: flex; justify-content: space-between; gap: 8px; font-weight: 600; }
+.detail { color: var(--soft); font-size: .92rem; }
+.problem, .error { color: var(--bad); }
+.error:empty { display: none; }
+.actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+dialog { width: min(720px, calc(100vw - 24px)); max-height: calc(100vh - 24px); border: 1px solid var(--line); border-radius: 10px; padding: 20px; color: inherit; }
+dialog::backdrop { background: rgb(20 30 40 / .45); }
+dialog .actions { justify-content: flex-end; }
+label { display: block; margin: 8px 0; }
+label input:not([type=checkbox]), label select { display: block; width: 100%; margin-top: 3px; }
+.check { display: flex; gap: 8px; align-items: center; }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 0 14px; align-items: end; }
+fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+fieldset:disabled { opacity: .55; }
+#previews { display: flex; gap: 10px; overflow-x: auto; padding: 4px 4px 10px; }
+#previews button { flex: 0 0 130px; padding: 6px; }
+#previews img { display: block; width: 116px; height: 160px; object-fit: contain; background: #eceff2; }
+#previews .bw img { filter: grayscale(1); }
+#previews .off { opacity: .4; }
+#previews .colour { border: 3px solid var(--main); padding: 4px; }
+#quote { font-weight: 600; min-height: 1.5em; }
+#qr-now { max-width: 140px; max-height: 140px; }
+#qr-big { display: block; max-width: 100%; max-height: 60vh; margin: 0 auto; }
+.top span:last-child { white-space: nowrap; }

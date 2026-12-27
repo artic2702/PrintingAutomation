@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os/exec"
@@ -51,7 +52,13 @@ func outputPath(dir string, number int) (string, error) {
 }
 
 func runSumatra(path string, args []string) error {
-	err := exec.Command(path, args...).Run()
+	// Far longer than handing over a big document takes. It ends a hidden or stuck dialog.
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	err := exec.CommandContext(ctx, path, args...).Run()
+	if ctx.Err() != nil {
+		return errors.New("SumatraPDF did not finish within 10 minutes")
+	}
 	var exit *exec.ExitError
 	if errors.As(err, &exit) {
 		reason, known := sumatraErrors[exit.ExitCode()]

@@ -38,11 +38,28 @@ The answers are saved in `config.json` beside the program.
 - `--output-dir FOLDER`: saves files instead of using paper. Use it only with
   a printer such as Microsoft Print to PDF.
 
+## Print orders from the server
+
+`print-agent serve` fetches paid orders and prints them one at a time.
+`start.ps1` in the main folder starts it for you. The printers come from the
+dashboard's Settings, not from `config.json`.
+
+`PRINT_MODE` in `.env` decides what happens:
+
+- `test` (the default): pages are saved in `test-output`. No paper is used.
+- `real`: pages come out of the chosen printers.
+
+If the program stops in the middle of an order, the order goes on hold. It is
+not printed again by itself, because some pages may already be on paper.
+
 ## Limits
 
 - SumatraPDF sets colour for a whole job, not for one page. A mixed document is
   sent as several jobs, one after another. Another person's job can land between
   them, so keep the printer free until all have printed.
+- SumatraPDF only asks the printer for black and white, and some printer drivers
+  ignore that. The server therefore removes the colour from those pages first.
+  The `print` command here does not.
 - Two-sided: both sides of a sheet are in the same job. If one side is colour,
   the other is printed in colour mode too. The program tells you which pages.
 - Copies of a mixed document are sent one full set at a time, so each set comes

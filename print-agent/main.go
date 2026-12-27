@@ -18,6 +18,8 @@ const usage = `Usage:
   print-agent print FILE.pdf [--pages 1-10] [--colour 3,7-8] [--copies 1]
                     [--sides single|double] [--split] [--dry-run]
                     [--output-dir FOLDER] [--config FILE]
+  print-agent serve --sumatra PATH [--env .env] [--url http://localhost:8090]
+                    [--output-dir FOLDER]
 `
 
 type app struct {
@@ -48,6 +50,8 @@ func (a app) run(args []string) error {
 		return a.setup(args[1:])
 	case "print":
 		return a.print(args[1:])
+	case "serve":
+		return a.serve(args[1:])
 	case "help", "-h", "--help":
 		fmt.Fprint(a.out, usage)
 		return nil
@@ -183,38 +187,53 @@ func (a app) print(args []string) error {
 	if err := a.checkInstalled(p.jobs); err != nil {
 		return err
 	}
-	if *outputDir != "" {
-		if err := os.MkdirAll(*outputDir, 0o700); err != nil {
-			return err
-		}
-	}
-	for i, command := range commands {
-		if *outputDir != "" {
-			// An old file must not be mistaken for this job's result.
-			path, _ := outputPath(*outputDir, i+1)
-			if _, err := os.Stat(path); err == nil {
-				return fmt.Errorf("%s already exists: use an empty output folder", path)
-			}
-		}
-		if err := a.sumatra(cfg.SumatraPath, command); err != nil {
-			return fmt.Errorf("job %d of %d was not printed: %w. Jobs already sent: %d. Check the paper tray before printing again", i+1, len(commands), err, i)
-		}
+	if err := a.sendJobs(cfg.SumatraPath, pdf, p.jobs, *outputDir); err != nil {
+		return err
 	}
 	if *outputDir != "" {
-		for i, j := range p.jobs {
-			path, err := outputPath(*outputDir, i+1)
-			if err != nil {
-				return err
-			}
-			if err := waitForFile(path, len(j.pages)*j.copies); err != nil {
-				return err
-			}
-		}
-		fmt.Fprintf(a.out, "%d file(s) saved in %s\n", len(commands), *outputDir)
+		fmt.Fprintf(a.out, "%d file(s) saved in %s\n", len(p.jobs), *outputDir)
 		return nil
 	}
 	// SumatraPDF only knows that Windows accepted the job.
-	fmt.Fprintf(a.out, "%d job(s) sent to Windows. Check that the paper comes out.\n", len(commands))
+	fmt.Fprintf(a.out, "%d job(s) sent to Windows. Check that the paper comes out.\n", len(p.jobs))
+	return nil
+}
+
+// sendJobs prints the jobs in order and stops at the first failure. With an
+// output folder it saves files there and waits until they are complete.
+func (a app) sendJobs(sumatraPath, pdf string, jobs []job, outputDir string) error {
+	outputs := make([]string, len(jobs))
+	for i := range jobs {
+		var err error
+		if outputs[i], err = outputPath(outputDir, i+1); err != nil {
+			return err
+		}
+		if outputs[i] == "" {
+			continue
+		}
+		// An old file must not be mistaken for this job's result.
+		if _, err := os.Stat(outputs[i]); err == nil {
+			return fmt.Errorf("%s already exists: use an empty output folder", outputs[i])
+		}
+	}
+	if outputDir != "" {
+		if err := os.MkdirAll(outputDir, 0o700); err != nil {
+			return err
+		}
+	}
+	for i, j := range jobs {
+		if err := a.sumatra(sumatraPath, sumatraArgs(j, pdf, outputs[i])); err != nil {
+			return fmt.Errorf("part %d of %d was not printed: %w. Parts already sent: %d. Check the paper tray before printing again", i+1, len(jobs), err, i)
+		}
+	}
+	for i, j := range jobs {
+		if outputs[i] == "" {
+			continue
+		}
+		if err := waitForFile(outputs[i], len(j.pages)*j.copies); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -240,7 +259,7 @@ func (a app) checkInstalled(jobs []job) error {
 	}
 	for _, j := range jobs {
 		if !names[strings.ToLower(j.printer.Name)] {
-			return fmt.Errorf("printer %q is no longer installed: run setup again", j.printer.Name)
+			return fmt.Errorf("printer %q was not found on this computer: choose the printer again", j.printer.Name)
 		}
 	}
 	return nil
