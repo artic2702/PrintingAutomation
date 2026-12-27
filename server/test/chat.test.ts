@@ -105,6 +105,78 @@ test("files with no colour, only colour, or not checked", () => {
   assert.match(begin({ pages: 1, found: "1" }).last().text, /has 1 page\.\nThe page has colour/);
 });
 
+const wanted = "print me all the pages and front page should be coloured";
+const wantedReply = "Colour: page 1\nBlack and white: pages 2-10\n1 copy, one side\nTotal: Rs 28\nIs this right?";
+
+test("all pages with the front page in colour, sent after the file", () => {
+  const chat = begin();
+  assert.equal(chat.say(wanted).text, wantedReply);
+  chat.tap("Yes, correct");
+  assert.deepEqual([chat.orders()[0]!.pages, chat.orders()[0]!.colour_pages, chat.orders()[0]!.total], ["1-10", "1", 2800]);
+});
+
+test("the same choice in two or three messages", () => {
+  for (const messages of [
+    ["print all pages", "front page colour"], ["front page colour", "print all pages"], ["print all pages", "front page", "colour"],
+    ["front page colour", "all black"], ["front page in colour", "rest bhi print karo"], ["all bw", "cover page colour"],
+    ["cover colour", "black"],
+  ]) {
+    const chat = begin();
+    for (const text of messages) chat.say(text);
+    assert.equal(chat.last().text, wantedReply, messages.join(" > "));
+  }
+  const copies = begin();
+  copies.say("2 copies");
+  copies.say("print everything");
+  assert.match(copies.say("first and last page colour").text, /Colour: pages 1 and 10\nBlack and white: pages 2-9\n2 copies, one side\nTotal: Rs 72/);
+  const black = begin({ text: "print all pages" });
+  assert.match(black.say("last page black").text, /What about pages 1-9/);
+});
+
+test("front page colour alone asks about the other pages", () => {
+  const chat = begin();
+  assert.equal(chat.say("front page colour").text, "Colour: page 1\nWhat about pages 2-10?");
+  assert.deepEqual(titles(chat.last()), ["Colour", "Black and white", "Not printed"]);
+  assert.match(chat.say("last page also in colour").text, /Colour: pages 1 and 10\nWhat about pages 2-9/);
+  assert.match(chat.tap("Not printed").text, /Colour: pages 1 and 10\nNot printed: pages 2-9[^]*Rs 20/);
+  assert.match(begin({ pages: 1, found: "" }).say("front page colour").text, /Colour: page 1\n1 copy[^]*Rs 10/);
+});
+
+test("messages before the file, or while it is read, are kept", () => {
+  const shop = new Shop(openDatabase(":memory:"), 1);
+  shop.saveSettings(settings);
+  const file = () => { const id = `file-${++files}`; shop.addFile(id, "a.pdf", 10, Date.now(), ""); return id; };
+  const open = (text = "") => startChat(shop, { customer: "Ravi", text });
+  const send = (id: string, input: Record<string, unknown>) => answer(shop, id, input).replies[0]!.text;
+
+  const first = open("print me all the pages");
+  assert.match(first.replies[0]!.text, /^Noted/);
+  assert.match(send(first.id, { text: "front page should be coloured" }), /^Noted/);
+  assert.match(send(first.id, { text: "ok" }), /send the file/);
+  assert.equal(send(first.id, { fileId: file() }), wantedReply);
+  assert.match(send(first.id, { fileId: file() }), /already have a file/);
+  assert.match(send(first.id, { text: "yes" }), /order #1/);
+
+  const caption = open(); // the text sent with the file comes first
+  assert.deepEqual(caption.replies, []);
+  send(caption.id, { text: "rest black" });
+  assert.equal(send(caption.id, { fileId: file(), text: "cover page colour" }), wantedReply);
+
+  const cancelled = open("all colour");
+  assert.match(send(cancelled.id, { text: "cancel" }), /^Cancelled/);
+  assert.match(send(cancelled.id, { fileId: file() }), /All black and white: Rs 20/);
+
+  const unclear = open("urgent");
+  assert.match(send(unclear.id, { fileId: file() }), /did not understand "urgent"/);
+  const long = open("a".repeat(400));
+  assert.match(send(long.id, { text: "b".repeat(200) }), /too long/);
+  assert.throws(() => send(long.id, { fileId: "no-such-file" }));
+  assert.match(send(long.id, { text: "hello" }), /send the file/); // a failed file loses nothing
+
+  shop.deleteOldWaitingChats(Date.now() + 25 * 3_600_000);
+  assert.throws(() => send(long.id, { text: "hello" }), /chat is over/);
+});
+
 test("old and double taps change nothing", () => {
   const chat = begin();
   const old = chat.last().buttons;

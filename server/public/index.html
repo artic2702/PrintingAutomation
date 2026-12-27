@@ -49,19 +49,21 @@
   <form id="chat-start">
     <p>This shows what a student will see on WhatsApp. An order you confirm here is a real order on the dashboard.</p>
     <label>File (PDF, Word, JPG or PNG, up to 25 MB)
-      <input name="file" type="file" accept=".pdf,.docx,.doc,.jpg,.jpeg,.png" required></label>
-    <label>Message with the file (optional) <input name="text" maxlength="500" placeholder="1 to 3 colour, rest black"></label>
+      <input name="file" type="file" accept=".pdf,.docx,.doc,.jpg,.jpeg,.png"></label>
+    <label>Message (optional, and it may come before the file) <input name="text" maxlength="500" placeholder="1 to 3 colour, rest black"></label>
     <div class="grid">
       <label>Student's name <input name="customer" maxlength="80" value="Test student" required></label>
       <label>Phone (optional) <input name="phone" type="tel" maxlength="20"></label>
     </div>
     <label class="check"><input name="trusted" type="checkbox"> The shop trusts this student</label>
     <p class="error" role="alert"></p>
-    <div class="actions"><button type="button" data-close>Close</button><button class="main">Send file</button></div>
+    <div class="actions"><button type="button" data-close>Close</button><button class="main">Send</button></div>
   </form>
   <div id="chat" hidden>
     <div id="chat-log" role="log" aria-label="Messages" tabindex="0"></div>
     <p class="error" role="alert"></p>
+    <label id="chat-file" class="file-button">Send the file
+      <input type="file" accept=".pdf,.docx,.doc,.jpg,.jpeg,.png"></label>
     <form id="chat-form">
       <input id="chat-text" maxlength="500" placeholder="Type as the student" aria-label="Message" autocomplete="off">
       <button class="main">Send</button>

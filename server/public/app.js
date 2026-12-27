@@ -263,23 +263,44 @@ async function sendChat(body, shown) {
 
 chatStart.onsubmit = async (event) => {
   event.preventDefault();
-  const f = chatStart.elements, chosen = f.file.files[0], text = f.text.value.trim();
+  const f = chatStart.elements, file = f.file.files[0], text = f.text.value.trim();
   const button = chatStart.querySelector("button.main"), error = chatStart.querySelector(".error");
   error.textContent = "";
+  if (!file && !text) { error.textContent = "Choose a file or write a message"; return; }
   button.disabled = true;
-  button.textContent = "Reading the file…";
   try {
-    const uploaded = await api("POST", "/api/files", chosen, { "x-file-name": encodeURIComponent(chosen.name), "content-type": "application/octet-stream" });
-    const { id, replies } = await api("POST", "/api/chats", { fileId: uploaded.id, customer: f.customer.value, phone: f.phone.value, trusted: f.trusted.checked, text });
+    // With a file, its message goes along with it. Without one, the message comes first.
+    const { id, replies } = await api("POST", "/api/chats", { customer: f.customer.value, phone: f.phone.value, trusted: f.trusted.checked, text: file ? "" : text });
     chatId = id;
     chatStart.hidden = true;
     $("#chat").hidden = false;
-    addMessage("student", `📄 ${uploaded.name}${text ? `\n${text}` : ""}`);
-    showReplies(replies);
+    $("#chat-file").hidden = false;
+    if (file) sendFile(file, text);
+    else { addMessage("student", text); showReplies(replies); }
     $("#chat-text").focus();
   } catch (problem) { error.textContent = problem.message; }
   button.disabled = false;
-  button.textContent = "Send file";
+};
+
+/** The student can go on typing while the file is being read. */
+async function sendFile(file, text) {
+  const id = chatId, picker = $("#chat-file");
+  picker.hidden = true;
+  addMessage("student", `📄 ${file.name}${text ? `\n${text}` : ""}`);
+  try {
+    const uploaded = await api("POST", "/api/files", file, { "x-file-name": encodeURIComponent(file.name), "content-type": "application/octet-stream" });
+    const { replies } = await api("POST", `/api/chats/${id}/messages`, { fileId: uploaded.id, text });
+    if (id === chatId) showReplies(replies);
+  } catch (problem) {
+    if (id !== chatId) return;
+    addMessage("shop", `${problem.message}. Please send another file.`);
+    picker.hidden = false;
+  }
+}
+$("#chat-file input").onchange = (event) => {
+  const file = event.target.files[0];
+  event.target.value = "";
+  if (file) sendFile(file, "");
 };
 
 $("#chat-form").onsubmit = (event) => {

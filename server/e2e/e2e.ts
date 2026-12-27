@@ -2,7 +2,8 @@
 // first, in test mode. It uses no paper, but it adds test orders.
 // Run: node server/e2e/e2e.ts FOLDER
 // The folder needs notes.pdf (12 pages), assignment.docx, photo.jpg, and "Lab record.pdf":
-// 10 pages with something grey on each, and red as well on pages 3, 7 and 8.
+// 10 pages with something grey on each, and red as well on pages 3, 7 and 8. "Colour cover.pdf" is
+// the same, with red on page 1 too.
 import assert from "node:assert/strict";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -60,10 +61,11 @@ try {
   }
 
   // From a student's message to pages: each printed part must be all colour or all grey.
-  const chatOrder = async (text: string, steps: (string | RegExp)[], parts: [string, number, boolean][]) => {
-    const file = await upload("Lab record.pdf");
-    assert.equal(file.colourPages, "3,7-8");
+  const chatOrder = async (text: string, steps: (string | RegExp)[], parts: [string, number, boolean][], name = "Lab record.pdf", found = "3,7-8") => {
+    const file = await upload(name);
+    assert.equal(file.colourPages, found);
     const chat = await call("POST", "/api/chats", { fileId: file.id, customer: "Test chat", text });
+    assert.ok(chat.replies, JSON.stringify(chat));
     let reply = chat.replies[0];
     for (const step of steps) {
       if (step instanceof RegExp) { assert.match(reply.text, step); continue; }
@@ -89,6 +91,8 @@ try {
     [["1-2 grey", 2, false], ["3 and 7-8 colour", 3, true], ["9 grey", 1, false]]);
   await chatOrder("", [/All black and white: Rs 20\nAll colour: Rs 100/, "Customize", /Rs 44/, "Colour pages only", "Yes, correct", "UPI QR"],
     [["1-2 grey", 2, false], ["3 colour", 1, true], ["4-6 grey", 3, false], ["7-8 colour", 2, true], ["9-10 grey", 2, false]]);
+  await chatOrder("", [/All black and white/, "print me all the pages and front page should be coloured", /Colour: page 1\nBlack and white: pages 2-10\n[^]*Total: Rs 28/, "Yes, correct", "UPI QR"],
+    [["1 colour", 1, true], ["2-10 grey", 9, false]], "Colour cover.pdf", "1,3,7-8");
   await chatOrder("all black and white", ["haan", "cash"], [["1-10 grey", 10, false]]);
 
   const trusted = await call("POST", "/api/orders", { fileId: (await upload("photo.jpg")).id, customer: "Test trusted", copies: 10, colourPages: "1", trusted: true });

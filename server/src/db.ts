@@ -67,6 +67,17 @@ CREATE TABLE IF NOT EXISTS chats (
   trusted INTEGER NOT NULL,
   state TEXT NOT NULL
 ) STRICT;
+
+-- Chats whose file has not come yet, or is still being read.
+CREATE TABLE IF NOT EXISTS waiting_chats (
+  id TEXT PRIMARY KEY,
+  shop_id INTEGER NOT NULL REFERENCES shops(id),
+  customer TEXT NOT NULL,
+  phone TEXT NOT NULL,
+  trusted INTEGER NOT NULL,
+  text TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+) STRICT;
 `;
 
 /** Adds a column that older databases do not have yet. */

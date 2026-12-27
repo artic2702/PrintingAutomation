@@ -30,10 +30,11 @@ kept. `docker compose down -v` also deletes all orders and files.
 4. When the student collects it, press "Handed over".
 
 "Try a student message" shows what a student will see on WhatsApp, which is not
-connected yet. Send a file, then type or tap as the student. The program finds
-the pages with colour, shows the prices, reads messages such as "1 to 3 colour,
-rest black, 2 copies", and always asks for a yes before it makes the order. If
-it does not understand a word, it asks. An order made there is a real order.
+connected yet. Send a file, then type or tap as the student. The message can also
+come first. The program finds the pages with colour, shows the prices, reads
+messages such as "1 to 3 colour, rest black, 2 copies" or "print all the pages,
+front page in colour", and always asks for a yes before it makes the order. If it
+does not understand a word, it asks. An order made there is a real order.
 
 **Test mode is on at first.** Finished pages are saved in `test-output` and no
 paper is used. To print on paper, change `PRINT_MODE=test` to `PRINT_MODE=real`

@@ -14,6 +14,8 @@ export type Pages = {
   twice: number[];
   /** "Only" these: earlier choices do not count any more. */
   only: boolean;
+  /** Only pages such as "front page" were named, so the other pages may just be forgotten. */
+  alone: boolean;
 };
 export type Reading =
   | { kind: "yes" | "no" | "cancel" | "nothing" }
@@ -22,7 +24,7 @@ export type Reading =
   | { kind: "change"; mode?: Mode; rest?: Mode; onlyColour?: boolean; pages?: Pages; copies?: number; twoSided?: boolean };
 
 export const example = '"1 to 3 colour, 4 to 6 black and white, 2 copies"';
-const maxLength = 500;
+export const maxLength = 500;
 const maxCopies = 99;
 
 /** "pages 1-3 and 8-10" */
@@ -82,20 +84,21 @@ define("yes", "yes|y|ya|yaa|yeah|yep|yup|yes please|ok|okay|okk|oky|k|haan|han|h
 define("no", "change|change it|change karo|change this|edit|nope|not ok|not okay|not correct|not right|wrong|incorrect|galat|👎|❌");
 define("cancel", "cancel|cancel it|cancel karo|cancel kar do|stop|rehne do|rahne do");
 define("all", "all|all the|all of the|all of them|sab|sabhi|saare|sare|sara|saara|full|pura|poora|puri|poori|pure|everything|whole|entire|complete|every");
-define("rest", "rest|the rest|rest of the|rest all|rest of all|baaki|baki|baaki sab|baki sab|baaki ke|baaki sare|baki sare|baaki saare|other|others|the others|remaining|all other|all others|all the other|all the rest|bache hue|bacha hua");
-define("except", "except|except for|excluding|exclude|apart from|other than|but not|leaving|minus");
+define("rest", "rest|everything else|all else|the rest|rest of the|rest all|rest of all|baaki|baki|baaki sab|baki sab|baaki ke|baaki sare|baki sare|baaki saare|other|others|the others|remaining|all other|all others|all the other|all the rest|bache hue|bacha hua");
+define("except", "without|except|except for|excluding|exclude|apart from|other than|but not|leaving|minus");
 define("exceptAfter", "chhod ke|chod ke|chhodke|chodke|chhod kar|chod kar|chhodkar|chodkar|ko chhod ke|ko chod ke|ko chhodkar|ko chodkar|ko chhod kar|ko chod kar|ke alava|ke alawa|ke siva");
 define("only", "only|sirf|bas|just|keval");
 define("double", "both side|both sides|both the sides|both sided|double side|double sides|double sided|doubleside|doublesided|two side|two sides|two sided|2 side|2 sides|2 sided|dono side|dono sides|dono taraf|dono tarf|do side|do taraf|back to back|back 2 back|back - to - back|b2b|b 2 b|front back|front and back|front & back|front n back|front / back|duplex|back side also");
 define("single", "single side|single sides|single sided|singleside|singlesided|one side|one sided|1 side|1 sided|ek side|ek taraf|one side only|not both sides|not double sided|no double side|no duplex");
 define("and", ",|and|&|aur|or bhi|plus|+|then|phir|also|n|but|lekin|with");
 define("break", "\n|;|.|।|।|!|?");
-define("fill", "please|pls|plz|plzz|plse|kindly|print|printing|prints|printout|printouts|print out|xerox|karo|kar|kardo|kar do|kr do|krdo|kar dena|kr dena|kardena|karna|krna|karwana|karwa do|karwa dena|karke|karein|dena|dedo|de do|nikal do|nikaal do|nikalna|hai|h|hain|ho|hona|bhaiya|bhaiyya|bhai|bro|sir|madam|mam|uncle|anna|dear|hi|hii|hello|hey|namaste|i|we|me|my|mera|meri|mere|mujhe|the|this|these|is|are|it|its|in|into|ka|ki|ke|ko|mein|mai|chahiye|chaiye|chahie|want|need|make|give|take|should|be|will|would|like|can|you|u|for|of|on|as|bhi|too|thanks|thank you|thankyou|thx|file|pdf|doc|document|wala|wale|wali|rakho|rakhna|each|page|pages|pg|pgs|:|=|(|)|[|]|\"|*|_|🙏|😊|🙂|👋");
+define("fill", "please|pls|plz|plzz|plse|kindly|print|printing|prints|printout|printouts|print out|xerox|karo|kar|kardo|kar do|kr do|krdo|kar dena|kr dena|kardena|karna|krna|karwana|karwa do|karwa dena|karke|karein|dena|dedo|de do|nikal do|nikaal do|nikalna|hai|h|hain|ho|hona|bhaiya|bhaiyya|bhai|bro|sir|madam|mam|uncle|anna|dear|hi|hii|hello|hey|namaste|i|we|me|my|mera|meri|mere|mujhe|the|this|these|is|are|it|its|in|into|ka|ki|ke|ko|mein|mai|chahiye|chaiye|chahie|want|need|make|give|take|should|must|be|will|would|like|can|you|u|for|of|on|as|bhi|too|thanks|thank you|thankyou|thx|file|pdf|doc|document|wala|wale|wali|rakho|rakhna|each|page|pages|pg|pgs|:|=|(|)|[|]|\"|*|_|🙏|😊|🙂|👋");
 
 const pageWords = words("page pages pg pgs p pp pge paper sheet panna panne");
 const copyWords = words("copy copies copys copie cps set sets prints printouts photocopy photocopies");
 const toWords = words("to - se till until upto through thru tak");
 const firstWords = words("first pehla pehle pehli pahla pahle starting shuru");
+const pageWord = /^(?:page|pages|pg|pgs|pge)$/;
 const lastWords = words("last lst aakhri akhri aakhiri akhiri ending end final");
 const numberWords: Record<string, number> = {
   one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10,
@@ -168,6 +171,7 @@ function read(text: string, pageCount: number, known: Known): Reading {
     } else add({ type: "list", of: "numbers", pages, bare, counted, joints: [] });
   };
   let joinedByAnd = false;
+  let places = 0; // pages named by their place, such as "front page"
 
   const number = (i: number): { n: number; next: number; place: boolean } | null => {
     const token = tokens[i];
@@ -184,7 +188,11 @@ function read(text: string, pageCount: number, known: Known): Reading {
   const skipPageWords = (i: number) => {
     const start = i;
     while (pageWords.has(tokens[i] ?? "")) i++;
-    if (i > start && /^(no|number|num|nos|numbers)$/.test(tokens[i] ?? "")) { i++; if (tokens[i] === ".") i++; }
+    if (i > start && /^(no|number|num|nos|numbers)$/.test(tokens[i] ?? "")) { // "page no. 3", but not "page no colour"
+      let at = i + 1;
+      while (/^[.:=]$/.test(tokens[at] ?? "")) at++;
+      if (number(at)) i = at;
+    }
     if (i > start) while (tokens[i] === ":" || tokens[i] === "=") i++;
     return i;
   };
@@ -192,6 +200,41 @@ function read(text: string, pageCount: number, known: Known): Reading {
     if (n < 1 || n > maxCopies) throw new Ask(`I can print from 1 to ${maxCopies} copies. How many do you want?`);
     if (copies !== undefined && copies !== n) throw new Ask("One order has the same number of copies for every page. How many copies of everything do you want?");
     copies = n;
+  };
+  /** The longest phrase that starts here. */
+  const phraseAt = (i: number) => phrases.get(tokens[i]!)?.find((p) => p.tokens.every((t, k) => tokens[i + k] === t));
+  /** "Front page", "cover" and "title page" are page 1. "Back page" is the last page. */
+  const namedPage = (i: number): { page: number; next: number } | null => {
+    const token = tokens[i]!;
+    let next = i + 1;
+    if (/^(frontpage|coverpage|titlepage)$/.test(token)) return { page: 1, next: skipPageWords(next) };
+    if (token === "backpage") return { page: pageCount, next: skipPageWords(next) };
+    if (!/^(front|cover|title|back)$/.test(token)) return null;
+    const pair = /^(and|&|n|aur|\/|\+|,)$/.test(tokens[next] ?? "") ? next + 1 : next;
+    if (token === "front" && tokens[pair] === "back") {
+      if (/^covers?$/.test(tokens[pair + 1] ?? "")) return { page: 1, next }; // "front and back cover"
+      if (!pageWord.test(tokens[pair + 1] ?? "") || number(skipPageWords(pair + 1))) return null; // both sides
+      throw new Ask('Do you mean both sides of the paper, or the first and the last page? Please write your message again with "both sides" or "first and last page".');
+    }
+    if (phraseAt(i)?.name === "double") return null; // "back to back"
+    const cover = token === "cover" || tokens[next] === "cover";
+    if (token !== "cover" && tokens[next] === "cover") next++;
+    while (/^(ka|ke|ki|wala|wale|wali)$/.test(tokens[next] ?? "")) next++;
+    const paged = pageWords.has(tokens[next] ?? "");
+    if (token === "front" && !paged && lastWords.has(tokens[pair] ?? "")) return { page: 1, next: i + 1 }; // "front and last page"
+    if (!paged && !cover) {
+      if (token === "title") return null;
+      throw new Ask(`Do you mean the ${token} page, or a side of the paper? Please write your message again with "${token === "front" ? "first" : "last"} page", "one side" or "both sides".`);
+    }
+    next = skipPageWords(next);
+    if (token === "back" && !cover && !tokens.some((t) => firstWords.has(t) || /^(front|cover|title)(page)?$/.test(t))) {
+      // "Print on the back page also" may mean both sides.
+      const before = tokens[i - 1] === "the" ? tokens[i - 2] : tokens[i - 1];
+      if (/^(on|also|bhi)$/.test(before ?? "") || /^(also|bhi|too)$/.test(tokens[next] ?? "")) {
+        throw new Ask('Do you mean the last page, or both sides of the paper? Please write your message again with "last page" or "both sides".');
+      }
+    }
+    return { page: token === "back" ? pageCount : 1, next };
   };
   const connector = (i: number) => (tokens[i] === "up" && tokens[i + 1] === "to" ? i + 2 : toWords.has(tokens[i] ?? "") ? i + 1 : null);
 
@@ -215,9 +258,19 @@ function read(text: string, pageCount: number, known: Known): Reading {
     }
     if (token === "single" && copyWords.has(tokens[i + 1] ?? "")) { setCopies(1); i += 2; continue; }
 
+    // "No cover page" leaves it out. "No, cover page colour" is a correction.
+    const after = tokens[i + 1] ?? "";
+    if (token === "no" && (/^(front|cover|title|back)(page)?$/.test(after) || firstWords.has(after) || lastWords.has(after))) {
+      add({ type: "mode", mode: "skip" });
+      i++;
+      continue;
+    }
+    const place = namedPage(i);
+    if (place) { places++; addNumbers([place.page], null, false); joinedByAnd = false; i = place.next; continue; }
+
     // First or last pages: "first 3 pages", "last page", "second last page".
     const secondLast = token === "second" && lastWords.has(tokens[i + 1] ?? "");
-    if (secondLast) { addNumbers([exists(pageCount - 1)], null, false); i = skipPageWords(i + 2); continue; }
+    if (secondLast) { places++; addNumbers([exists(pageCount - 1)], null, false); i = skipPageWords(i + 2); continue; }
     if (firstWords.has(token) || lastWords.has(token)) {
       let at = i + 1;
       while (/^(ke|ka|ki|wala|wale|the)$/.test(tokens[at] ?? "")) at++;
@@ -227,6 +280,7 @@ function read(text: string, pageCount: number, known: Known): Reading {
         addNumbers(firstWords.has(token) ? range(1, many.n) : range(pageCount - many.n + 1, pageCount), null, false);
         i = skipPageWords(many.next);
       } else {
+        places++;
         addNumbers([firstWords.has(token) ? 1 : pageCount], null, false);
         i = skipPageWords(i + 1);
       }
@@ -241,7 +295,7 @@ function read(text: string, pageCount: number, known: Known): Reading {
     }
 
     // Words and phrases, the longest first.
-    const phrase = phrases.get(token)?.find((p) => p.tokens.every((t, k) => tokens[i + k] === t));
+    const phrase = phraseAt(i);
     if (phrase && !(pageWords.has(token) && number(skipPageWords(i)))) {
       let next = i + phrase.tokens.length;
       const name = phrase.name;
@@ -321,6 +375,7 @@ function read(text: string, pageCount: number, known: Known): Reading {
     // A dash used as decoration: "colour - 1 to 3".
     if (token === "-" && !(number(i - 1) && number(i + 1))) { i++; continue; }
     if (pageWords.has(token)) { i++; continue; }
+    if (token === "a" && !number(i + 1)) { i++; continue; } // but not "A4"
     unread.push(token === "COLOUR" ? "colour" : token);
     i++;
   }
@@ -354,7 +409,9 @@ function read(text: string, pageCount: number, known: Known): Reading {
     const mode = a!.type === "mode" ? a : b;
     if (mode?.type === "mode") return { ...result, rest: mode.mode };
   }
-  result.pages = sortPages(parts, gaps, pageCount, known, only);
+  const alone = !only && parts.every((part) => part.type === "mode" || (part.type === "list" && part.of === "numbers"))
+    && lists.reduce((sum, list) => sum + list.pages.length, 0) === places;
+  result.pages = { ...sortPages(parts, gaps, pageCount, known, only), alone };
   return result;
 }
 
@@ -364,7 +421,7 @@ const unclear = () => new Ask(`I am not sure which pages should be colour. Pleas
 const askEach = (pages: number[], missing: keyof Known) =>
   new Ask(`What about ${namePages(pages)}? Reply "colour", "black and white" or "not printed".`, missing);
 
-function sortPages(parts: Part[], gaps: Gap[], pageCount: number, known: Known, only: boolean): Pages {
+function sortPages(parts: Part[], gaps: Gap[], pageCount: number, known: Known, only: boolean): Omit<Pages, "alone"> {
   parts = [...parts];
   gaps = [...gaps];
   // The number after "except" is always a page.
@@ -415,7 +472,7 @@ function sortPages(parts: Part[], gaps: Gap[], pageCount: number, known: Known, 
   // are black and white. "1-3 colour, 4-6" does not say what 4-6 should be.
   const named = [...modes.keys()].filter((page) => !modes.get(page)!.has("skip"));
   const open = [...plain].filter((page) => !modes.has(page)).sort((a, b) => a - b);
-  if (open.length && named.length && (plainRest || !named.every((page) => plain.has(page)))) {
+  if (open.length && (known.plain || (named.length && (plainRest || !named.every((page) => plain.has(page)))))) {
     if (!known.plain) throw askEach(open, "plain");
     open.forEach((page) => mark(page, known.plain!));
   }

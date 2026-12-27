@@ -179,6 +179,7 @@ async function deleteExpired() {
     await rm(filePath(id), { force: true });
     shop.fileDeleted(id);
   }
+  shop.deleteOldWaitingChats();
 }
 await deleteExpired();
 setInterval(() => deleteExpired().catch(console.error), 10 * 60 * 1000);

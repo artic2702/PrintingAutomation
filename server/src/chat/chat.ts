@@ -5,8 +5,8 @@
 import { randomUUID } from "node:crypto";
 import { UserError } from "../errors.ts";
 import { formatPages, parsePages } from "../pages.ts";
-import type { ChatRow, FileRow, OrderRow, Shop } from "../shop.ts";
-import { namePages, readMessage, type Known, type Mode, type Reading } from "./read.ts";
+import type { ChatRow, FileRow, OrderRow, Shop, WaitingChat } from "../shop.ts";
+import { maxLength, namePages, readMessage, type Known, type Mode, type Reading } from "./read.ts";
 
 export type Button = { id: string; title: string };
 export type Reply = { text: string; buttons: Button[]; showQr: boolean };
@@ -36,24 +36,58 @@ const sorted = (pages: Iterable<number>) => [...new Set(pages)].sort((a, b) => a
 const copiesText = (n: number) => `${n} ${n === 1 ? "copy" : "copies"}`;
 const typeHelp = 'Type the pages, for example: "1-3 colour, rest black, 2 copies"';
 
-/** A new file from a student. The text sent with it is optional. */
+/**
+ * A new chat. The file and the text are both optional: a message may come before
+ * the file, or while the file is still being read.
+ */
 export function startChat(shop: Shop, input: Record<string, unknown>): { id: string; replies: Reply[] } {
-  const file = shop.file(typeof input.fileId === "string" ? input.fileId : "");
   const { customer, phone } = shop.contact(input);
   // Trusted is set by the shop. Nothing in a message can change it.
-  const row: ChatRow = { id: randomUUID(), file_id: file.id, customer, phone, trusted: input.trusted === true ? 1 : 0, state: "" };
-  const chat = new Chat(shop, row, file, {
+  const chat: WaitingChat = { id: randomUUID(), customer, phone, trusted: input.trusted === true ? 1 : 0, text: "" };
+  const text = messageText(input.text);
+  if (input.fileId !== undefined) return { id: chat.id, replies: [addFile(shop, chat, input.fileId, text)] };
+  shop.saveWaitingChat(chat);
+  return { id: chat.id, replies: text.trim() ? [keepForFile(shop, chat, text)] : [] };
+}
+
+/** Reads everything the student wrote before the file was ready as one message. */
+function addFile(shop: Shop, waiting: WaitingChat, fileId: unknown, caption: string): Reply {
+  const file = shop.file(typeof fileId === "string" ? fileId : "");
+  const { text: earlier, ...contact } = waiting;
+  const chat = new Chat(shop, { ...contact, file_id: file.id, state: "" }, file, {
     step: 0, stage: "choose", buttons: [], colour: [], bw: [], open: allPages(file), named: false,
     copies: 1, twoSided: false, pending: null, orderId: null, total: null,
   });
-  const text = messageText(input.text);
-  return { id: row.id, replies: [text.trim() ? chat.typed(text) : chat.askNext()] };
+  const text = [caption, earlier].filter((part) => part.trim()).join("\n");
+  const reply = text ? chat.typed(text) : chat.askNext();
+  shop.deleteWaitingChat(waiting.id);
+  return reply;
+}
+
+function keepForFile(shop: Shop, chat: WaitingChat, text: string): Reply {
+  const say = (reply: string): Reply => ({ text: reply, buttons: [], showQr: false });
+  const { kind } = readMessage(text, 1); // the page count is not known yet, so only simple words count here
+  if (kind === "cancel") {
+    shop.saveWaitingChat({ ...chat, text: "" });
+    return say("Cancelled. Send a file when you want to print.");
+  }
+  if (kind === "yes" || kind === "no" || kind === "nothing") return say("Please send the file you want to print.");
+  const all = chat.text ? `${chat.text}\n${text}` : text;
+  if (all.length > maxLength) return say("That is too long, so I did not keep your last message. Please send the file first.");
+  shop.saveWaitingChat({ ...chat, text: all });
+  return say("Noted. I will use this as soon as I have read your file. If you have not sent the file yet, please send it now.");
 }
 
 /** The student typed something or tapped a button. */
 export function answer(shop: Shop, id: string, input: Record<string, unknown>): { replies: Reply[] } {
+  const waiting = shop.waitingChat(id);
+  if (waiting) {
+    const text = messageText(input.text);
+    return { replies: [input.fileId !== undefined ? addFile(shop, waiting, input.fileId, text) : keepForFile(shop, waiting, text)] };
+  }
   const row = shop.chat(id);
   const chat = new Chat(shop, row, shop.file(row.file_id), JSON.parse(row.state) as State);
+  if (input.fileId !== undefined) return { replies: [chat.again("I already have a file in this chat. Please start a new chat for another file.")] };
   return { replies: [typeof input.button === "string" ? chat.tapped(input.button) : chat.typed(messageText(input.text))] };
 }
 
@@ -118,6 +152,14 @@ class Chat {
           ? [["pageNumber", `Page ${reading.page}`]] : [["answerColour", "Colour"], ["answerBw", "Black and white"], ["answerSkip", "Not printed"]]);
       }
       case "change": {
+        const p = reading.pages;
+        // "Print all pages", then "front page": what should happen to that page?
+        if (p?.plain.length && !p.only && !p.colour.length && !p.bw.length && !p.skip.length && s.named && !s.colour.length && !s.bw.length
+          && p.plain.length < s.open.length && p.plain.every((page) => s.open.includes(page))) {
+          s.pending = { text, known, missing: "plain" };
+          return this.say(`You already chose ${namePages(s.open)}. How should I print ${namePages(p.plain)}? To print nothing else, write "only ${namePages(p.plain)}".`,
+            [["answerColour", "Colour"], ["answerBw", "Black and white"], ["answerSkip", "Not printed"]]);
+        }
         s.pending = null;
         return this.apply(reading);
       }
@@ -186,14 +228,22 @@ class Chat {
       s.named = true;
     }
     const p = change.pages;
-    if (p) {
+    const everyPage = p && s.open.length && s.colour.length + s.bw.length ? [p.colour, p.bw].findIndex((pages) => pages.length === this.file.page_count) : -1;
+    if (everyPage >= 0) { // "all black" as the answer to "What about pages 2-10?"
+      for (const page of s.open) put(page, everyPage ? "bw" : "colour");
+    } else if (p) {
       const named = [...p.colour, ...p.bw, ...p.plain];
+      // "Print all pages" and "front page colour" in two messages mean the same as in one.
+      const wasPlain = s.named && !p.only && !s.colour.length && !s.bw.length ? s.open : p.plain;
       if (named.length && (p.only || !s.named)) { colour = new Set(); bw = new Set(); open = new Set(); }
       const before = new Set([...colour, ...bw]);
       for (const page of p.plain) if (!before.has(page)) put(page, p.colour.length ? "bw" : "open"); // "print 1-10, colour 3"
       for (const page of p.bw) put(page, "bw");
       for (const page of p.colour) put(page, "colour");
       for (const page of p.skip) put(page, "skip");
+      if (colour.size && [...colour, ...bw].every((page) => wasPlain.includes(page))) for (const page of [...open]) put(page, "bw");
+      // "Front page colour" and nothing else: ask about the other pages.
+      if (p.alone && !s.named && p.colour.length + p.bw.length) for (const page of allPages(this.file)) if (!colour.has(page) && !bw.has(page) && !p.skip.includes(page)) put(page, "open");
       s.named = true;
     }
     if (!colour.size && !bw.size && !open.size) return this.again("Then nothing is left to print. Which pages do you want?", false);
@@ -212,7 +262,7 @@ class Chat {
     const colour = this.found();
     return this.apply({
       ...change, kind: "change", mode: undefined!, onlyColour: false,
-      pages: { colour, bw: this.state.open.filter((page) => !colour.includes(page)), skip: [], plain: [], twice: [], only: false },
+      pages: { colour, bw: this.state.open.filter((page) => !colour.includes(page)), skip: [], plain: [], twice: [], only: false, alone: false },
     });
   }
 
@@ -225,7 +275,8 @@ class Chat {
     const s = this.state;
     if (s.open.length && (s.colour.length || s.bw.length)) {
       s.stage = "choose";
-      return this.say(`${note}\nWhat about ${namePages(s.open)}?`, [["answerColour", "Colour"], ["answerBw", "Black and white"], ["answerSkip", "Not printed"]]);
+      const chosen = [note, s.colour.length && `Colour: ${namePages(s.colour)}`, s.bw.length && `Black and white: ${namePages(s.bw)}`].filter(Boolean);
+      return this.say(`${chosen.join("\n")}\nWhat about ${namePages(s.open)}?`, [["answerColour", "Colour"], ["answerBw", "Black and white"], ["answerSkip", "Not printed"]]);
     }
     if (s.open.length) {
       s.stage = "choose";

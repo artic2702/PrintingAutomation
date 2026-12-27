@@ -59,3 +59,5 @@ fieldset:disabled { opacity: .55; }
 .choices button { color: var(--main); border-color: var(--main); }
 #chat-form { display: flex; gap: 8px; margin-top: 10px; }
 #chat-form input { flex: 1; min-width: 0; }
+.file-button { display: block; margin-top: 10px; }
+.file-button[hidden] { display: none; }
