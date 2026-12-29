@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -71,16 +72,25 @@ func runSumatra(path string, args []string) error {
 }
 
 // waitForFile waits until Windows has finished writing a printed file.
-// SumatraPDF exits as soon as Windows accepts the job, which is earlier.
-func waitForFile(path string, wantPages int) error {
-	deadline := time.Now().Add(time.Minute)
+// SumatraPDF exits as soon as Windows accepts the job, which is earlier. A long
+// document takes minutes, so it gives up only when the file stops growing.
+func waitForFile(path string, wantPages int, quiet time.Duration) error {
+	size, grew := int64(-1), time.Now()
 	for {
-		pages, err := countPages(path)
-		if err == nil && pages == wantPages {
-			return nil
+		var now int64
+		if info, err := os.Stat(path); err == nil {
+			now = info.Size()
 		}
-		if time.Now().After(deadline) {
-			return fmt.Errorf("the printed file %s was not finished: %d of %d page(s), %v", path, pages, wantPages, err)
+		if now != size {
+			size, grew = now, time.Now()
+		} else {
+			pages, err := countPages(path)
+			if err == nil && pages == wantPages {
+				return nil
+			}
+			if time.Since(grew) > quiet {
+				return fmt.Errorf("the printed file %s was not finished: %d of %d page(s), %v", path, pages, wantPages, err)
+			}
 		}
 		time.Sleep(200 * time.Millisecond)
 	}

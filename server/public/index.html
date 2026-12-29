@@ -95,15 +95,19 @@
       </section>
       <div class="order-side">
         <fieldset id="choices" disabled>
-          <label>Student’s name <input name="customer" maxlength="80" required autocomplete="off"></label>
-          <label>Phone (optional) <input name="phone" type="tel" maxlength="20" autocomplete="off"></label>
+          <div class="pair">
+            <label>Student’s name <input name="customer" maxlength="80" required autocomplete="off"></label>
+            <label>Phone (optional) <input name="phone" type="tel" maxlength="20" autocomplete="off"></label>
+          </div>
           <div class="pair">
             <label>Pages to print <input name="pages" placeholder="All, or 1-10" autocomplete="off"></label>
-            <label class="copies">Copies <input name="copies" type="number" min="1" max="99" value="1" required></label>
+            <label>Colour pages <input name="colourPages" placeholder="None, or 3,7-8" autocomplete="off"></label>
           </div>
-          <label>Colour pages <input name="colourPages" placeholder="None, or 3,7-8" autocomplete="off"></label>
           <div>
-            <label class="check"><input name="twoSided" type="checkbox"> <span>Print on both sides</span></label>
+            <div class="pair">
+              <label class="copies">Copies <input name="copies" type="number" min="1" max="99" value="1" required></label>
+              <label class="check"><input name="twoSided" type="checkbox"> <span>Print on both sides</span></label>
+            </div>
             <label class="check"><input name="trusted" type="checkbox"> <span>Trusted student: print now, pay at collection</span></label>
           </div>
         </fieldset>

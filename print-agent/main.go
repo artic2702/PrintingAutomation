@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"text/tabwriter"
+	"time"
 )
 
 const usage = `Usage:
@@ -230,7 +231,7 @@ func (a app) sendJobs(sumatraPath, pdf string, jobs []job, outputDir string) err
 		if outputs[i] == "" {
 			continue
 		}
-		if err := waitForFile(outputs[i], len(j.pages)*j.copies); err != nil {
+		if err := waitForFile(outputs[i], len(j.pages)*j.copies, 2*time.Minute); err != nil {
 			return err
 		}
 	}
