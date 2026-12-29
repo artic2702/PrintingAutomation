@@ -1,4 +1,4 @@
-// The steps of a chat with a student: pages and colour, copies, sides, confirm, pay.
+// The steps of a chat with a student: pages and colour, copies, paper, sides, confirm, pay.
 // The student taps. Typed text counts only in Customize, where the student writes
 // how to print the pages. It knows nothing about the dashboard, so WhatsApp can use it later. WhatsApp allows 1024
 // characters, and then 3 buttons (20 characters each) or one list: a menu button
@@ -7,6 +7,7 @@
 import { randomUUID } from "node:crypto";
 import { UserError } from "../errors.ts";
 import { formatPages, parsePages } from "../pages.ts";
+import { nameAndSize, normalName, type PaperRow } from "../papers.ts";
 import type { ChatRow, FileRow, OrderRow, Shop, ShopRow, WaitingChat } from "../shop.ts";
 import { findQuestions } from "./questions.ts";
 import { namePages, readMessage, type Known, type Mode, type Reading } from "./read.ts";
@@ -19,6 +20,8 @@ export type Choice = {
   /** Pages that still need colour or black and white. */
   open: string;
   copies: number; twoSided: boolean;
+  /** Empty for normal A4. */
+  paper: string;
   /** Null until every page is decided. */
   price: { bwCount: number; colourCount: number; bw: number; colour: number; total: number } | null;
 };
@@ -31,7 +34,7 @@ export type Reply = {
   typing: boolean;
 };
 
-type Stage = "colour" | "customize" | "question" | "copies" | "moreCopies" | "sides" | "confirm" | "change" | "pay" | "done" | "closed";
+type Stage = "colour" | "customize" | "question" | "copies" | "moreCopies" | "paper" | "sides" | "confirm" | "change" | "pay" | "done" | "closed";
 type State = {
   /** Goes up with every reply, so old buttons can be recognised. */
   step: number;
@@ -45,6 +48,10 @@ type State = {
   pending: { text: string; known: Known; missing: keyof Known | null; question: string; buttons: [string, string][] } | null;
   copies: number;
   twoSided: boolean;
+  /** As it was when the student chose it. Null is normal A4. */
+  paper: PaperRow | null;
+  /** "lost": the shop changed or removed the chosen paper, so it is asked again. */
+  paperAsked: boolean | "lost";
   /** The student typed it, so it is not asked. */
   copiesSet: boolean;
   sidesSet: boolean;
@@ -54,7 +61,7 @@ type State = {
   total: number | null; // the price the student saw
 };
 /** What earlier versions saved. */
-type TapState = Omit<State, "stage" | "pending" | "copiesSet" | "sidesSet"> & { stage: string };
+type TapState = Omit<State, "stage" | "pending" | "copiesSet" | "sidesSet" | "paper" | "paperAsked"> & { stage: string };
 type OldState = { step: number; stage: string; colour: number[]; bw: number[]; open: number[]; copies: number; twoSided: boolean; orderId: number | null };
 
 type Change = Extract<Reading, { kind: "change" }>;
@@ -106,15 +113,23 @@ const offTopic = (shop: Shop) => `I can only take print orders here. For anythin
 
 /** Null if the text has no question that we know. Status is what to say about this student's own order. */
 function answerQuestions(shop: Shop, text: string, status: string): string | null {
-  return answersFor(shop.settings(), text, status);
+  return answersFor(shop.settings(), text, status, shop.availablePapers());
 }
-function answersFor(s: Details, text: string, status: string): string | null {
+const askOther = "For any other paper, ask at the counter.";
+function paperPrices(s: Details, papers: PaperRow[]): string {
+  if (!papers.length) return `I have normal A4 paper only. ${askOther}`;
+  const line = (name: string, p: Pick<ShopRow, "bw_price" | "colour_price">) => `${name}: ${rupees(p.bw_price)} black and white, ${rupees(p.colour_price)} colour`;
+  return ["Our papers, with the price per page:", line(normalName, s), ...papers.map((p) => line(nameAndSize(p.name, p.size), p)), askOther].join("\n");
+}
+function answersFor(s: Details, text: string, status: string, papers: PaperRow[] = []): string | null {
   const topics = findQuestions(text);
   if (!topics.length) return null;
   const detail = (name: string, value: string) => (value ? `${upper(name)}: ${value}` : `I do not have the ${name}, so ${askShop(s)}`);
-  return topics.map((topic) => ({
+  // The list of papers has all the prices.
+  return topics.filter((topic) => topic !== "prices" || !papers.length || !topics.includes("papers")).map((topic) => ({
     status, prices: `Black and white: ${rupees(s.bw_price)} per page. Colour: ${rupees(s.colour_price)} per page.`,
     hours: detail("opening hours", s.hours), address: detail("shop's address", s.address),
+    papers: paperPrices(s, papers),
   })[topic]).filter(Boolean).join("\n");
 }
 
@@ -157,13 +172,13 @@ function addFile(shop: Shop, waiting: WaitingChat, fileId: unknown): Reply {
 }
 
 const firstState = (file: FileRow): State => ({
-  step: 0, stage: "colour", options: [], pages: allPages(file), colour: null, pending: null, copies: 1, twoSided: false, copiesSet: false, sidesSet: false,
+  step: 0, stage: "colour", options: [], pages: allPages(file), colour: null, pending: null, copies: 1, twoSided: false, paper: null, paperAsked: false, copiesSet: false, sidesSet: false,
   summed: false, orderId: null, total: null,
 });
 
 function readState(json: string, file: FileRow): State {
   const saved = JSON.parse(json) as State | TapState | OldState;
-  if ("copiesSet" in saved) return saved;
+  if ("copiesSet" in saved) return { ...firstState(file), ...saved }; // an earlier version had no papers
   if ("pages" in saved) { // from the version where pages were tapped in Customize
     const gone = /^(customize|pickColour|leaveOut)$/.test(saved.stage);
     return { ...firstState(file), ...saved, stage: gone ? "customize" : saved.stage as Stage, options: gone ? [] : saved.options };
@@ -222,6 +237,8 @@ class Chat {
   // ---- What the student did ----
 
   tapped(id: string): Reply {
+    const lost = this.checkPaper();
+    if (lost) return lost;
     const [step, action = ""] = id.split(":");
     // An old button, or a second tap: change nothing and show where we are.
     if (Number(step) !== this.state.step || !this.state.options.includes(action)) return this.ask("That button is from an earlier message.");
@@ -230,7 +247,8 @@ class Chat {
 
   /** Counts only in Customize. It never confirms, pays or cancels. */
   typed(text: string, isTitle: boolean): Reply {
-    const s = this.state;
+    const s = this.state, lost = this.checkPaper();
+    if (lost) return lost;
     if (s.stage === "customize") return this.read(text, {});
     const answers = answerQuestions(this.shop, text, this.orderStatus());
     if (answers !== null) return this.ask(answers);
@@ -245,6 +263,17 @@ class Chat {
     if (s.orderId === null) return s.stage === "closed" ? "" : "You have no order yet. It starts when you finish these steps.";
     const order = this.shop.order(s.orderId);
     return s.stage === "pay" && order.state === "waiting" ? this.progress(order) : "";
+  }
+
+  /** If the shop changed or removed the chosen paper, asks again. Never takes another paper without a word. */
+  private checkPaper(): Reply | null {
+    const s = this.state;
+    if (!s.paper || s.orderId !== null || s.stage === "closed") return null;
+    const { id, name } = s.paper;
+    if (JSON.stringify(this.shop.availablePapers().find((paper) => paper.id === id)) === JSON.stringify(s.paper)) return null;
+    [s.paper, s.paperAsked] = [null, "lost"];
+    const note = `The shop has changed or removed ${name}, so please choose the paper again.`;
+    return s.colour ? this.go("paper", note) : this.go("colour", `The shop has changed or removed ${name}. I will ask you for the paper again.`);
   }
 
   private act(action: string): Reply {
@@ -263,6 +292,12 @@ class Chat {
         s.copies = Number(value);
         s.copiesSet = true;
         return this.next();
+      case "paper": {
+        const paper = value === "normal" ? null : this.shop.availablePapers().find((one) => String(one.id) === value);
+        if (paper === undefined) return this.go("paper", "The shop does not have that paper now.");
+        [s.paper, s.paperAsked] = [paper, true];
+        return this.next();
+      }
       case "oneSide": case "bothSides":
         s.twoSided = name === "bothSides";
         return this.go("confirm");
@@ -270,6 +305,7 @@ class Chat {
       case "change": return this.go("change");
       case "changePages": return this.go("colour");
       case "changeCopies": return this.go("copies");
+      case "changePaper": return this.go("paper");
       case "changeSides": return this.go("sides");
       case "cancel": return this.cancel();
       case "upi": case "counter": return this.pay(name);
@@ -290,12 +326,18 @@ class Chat {
     return this.next(note, repeat);
   }
 
-  /** Asks for copies and sides if they are not known yet, then shows the total. Can first repeat what the student chose. */
+  /** Asks for copies, paper and sides if they are not known yet, then shows the total. Can first repeat what the student chose. */
   private next(note = "", repeat = false): Reply {
     const s = this.state;
-    const stage = !s.summed && !s.copiesSet ? "copies" : !s.summed && !s.sidesSet && this.canChooseSides() ? "sides" : "confirm";
+    const stage = !s.summed && !s.copiesSet ? "copies" : this.mustAskPaper() ? "paper" : !s.summed && !s.sidesSet && this.canChooseSides() ? "sides" : "confirm";
     const chosen = repeat && stage !== "confirm" ? [...this.describe(), s.copiesSet && copiesText(s.copies)] : [];
     return this.go(stage, [note, ...chosen].filter(Boolean).join("\n"));
+  }
+
+  /** Only a shop with several papers asks. */
+  private mustAskPaper(): boolean {
+    const { paperAsked, summed } = this.state;
+    return paperAsked === "lost" || (!paperAsked && !summed && this.shop.availablePapers().length > 0);
   }
 
   /** Other pages can change what should be colour, so that is asked again. */
@@ -380,13 +422,13 @@ class Chat {
     return this.state.pages.filter((page) => found.has(page));
   }
 
-  private price(colour: number[], copies = this.state.copies): number {
-    return this.shop.quote({ fileId: this.file.id, pages: formatPages(this.state.pages), colourPages: formatPages(colour), copies }).total;
+  private price(colour: number[], copies = this.state.copies, paper = this.state.paper): number {
+    return this.shop.quote({ fileId: this.file.id, pages: formatPages(this.state.pages), colourPages: formatPages(colour), copies, paperId: paper?.id }).total;
   }
 
   private canChooseSides(): boolean {
     const s = this.state;
-    return s.pages.length > 1 && this.shop.canPrintTwoSided(s.colour!.length > 0);
+    return s.pages.length > 1 && this.shop.canPrintTwoSided(s.colour!.length > 0, s.paper);
   }
 
   // ---- What we ask ----
@@ -405,12 +447,21 @@ class Chat {
       case "copies": return this.say([note, `How many copies? One copy is ${rupees(this.price(s.colour!, 1))}.`], [["copies-1", "1 copy"], ["copies-2", "2 copies"], ["more", "More"]]);
       case "moreCopies": return this.sayList([note, "How many copies? For any other number, ask at the counter."], "Choose copies",
         [3, 4, 5, 6, 7, 8, 9, 10, 20, 50].map((n) => [`copies-${n}`, copiesText(n), rupees(this.price(s.colour!, n))]));
+      case "paper": return this.askPaper(note);
       case "sides": return this.say([note, "Print on one side of the paper, or on both sides? The price is the same."], [["oneSide", "One side"], ["bothSides", "Both sides"]]);
       case "confirm": return this.askConfirm(note);
       case "change": return this.askChange(note);
       case "pay": return this.askPayment(note);
       default: return this.say([note, "This chat was cancelled. Send the file again to start over."]);
     }
+  }
+
+  private askPaper(note: string): Reply {
+    const price = (paper: PaperRow | null) => `${rupees(this.price(this.state.colour!, this.state.copies, paper))} for this order`;
+    return this.sayList([note, `Which paper? ${askOther}`], "Choose paper", [
+      ["paper-normal", normalName, price(null)],
+      ...this.shop.availablePapers().map((paper): [string, string, string] => [`paper-${paper.id}`, paper.name, `${paper.size}, ${price(paper)}`]),
+    ]);
   }
 
   private askColour(note: string): Reply {
@@ -461,14 +512,14 @@ class Chat {
 
   private askConfirm(note: string): Reply {
     const s = this.state;
-    const lines = [note];
+    const lines: (string | false | null)[] = [note];
     if (s.twoSided && !this.canChooseSides()) {
       s.twoSided = false;
-      if (s.pages.length > 1) lines.push("This shop cannot print these pages on both sides, so they are on one side.");
+      if (s.pages.length > 1) lines.push(`This shop cannot print these pages on both sides${s.paper ? " of this paper" : ""}, so they are on one side.`);
     }
     s.summed = true;
     s.total = this.price(s.colour!);
-    lines.push(...this.describe(), `${copiesText(s.copies)}, ${s.twoSided ? "both sides" : "one side"}`, `Total: ${rupees(s.total)}`, "Is this right?");
+    lines.push(...this.describe(), s.paper && `Paper: ${nameAndSize(s.paper.name, s.paper.size)}`, `${copiesText(s.copies)}, ${s.twoSided ? "both sides" : "one side"}`, `Total: ${rupees(s.total)}`, "Is this right?");
     return this.say(lines, [["yes", "Yes, correct"], ["change", "Change"], ["cancel", "Cancel"]]);
   }
 
@@ -476,6 +527,7 @@ class Chat {
     const s = this.state;
     return this.sayList([note, "What do you want to change?"], "See options", [
       ["changePages", "Colour and pages", "Choose colour again, or type what you want"], ["changeCopies", "Copies", `Now ${copiesText(s.copies)}`],
+      ...(s.paper || this.shop.availablePapers().length ? [["changePaper", "Paper", `Now ${s.paper ? nameAndSize(s.paper.name, s.paper.size) : "normal A4"}`] as [string, string, string]] : []),
       ...(this.canChooseSides() ? [["changeSides", "Sides", `Now ${s.twoSided ? "both sides" : "one side"}`] as [string, string, string]] : []),
       ["back", "Change nothing", "Go back to the total"]]);
   }
@@ -492,7 +544,7 @@ class Chat {
     if (this.price(s.colour!) !== s.total) return this.ask("The shop changed its prices.");
     const order = this.shop.createOrder({
       fileId: this.file.id, customer: this.row.customer, phone: this.row.phone, trusted: !!this.row.trusted,
-      pages: formatPages(s.pages), colourPages: formatPages(s.colour!), copies: s.copies, twoSided: s.twoSided && this.canChooseSides(),
+      pages: formatPages(s.pages), colourPages: formatPages(s.colour!), copies: s.copies, twoSided: s.twoSided && this.canChooseSides(), paperId: s.paper?.id,
     }, Date.now(), true);
     s.orderId = order.id;
     return this.go("pay", "Thank you.");
@@ -533,7 +585,7 @@ class Chat {
 
   // ---- Replies ----
 
-  private say(lines: (string | false | 0)[], buttons: (readonly [string, string])[] = [], list: Reply["list"] = null): Reply {
+  private say(lines: (string | false | 0 | null)[], buttons: (readonly [string, string])[] = [], list: Reply["list"] = null): Reply {
     const s = this.state;
     s.options = [...buttons.map(([action]) => action), ...(list?.rows ?? []).map((row) => row.id)];
     if (JSON.stringify(s) !== this.before || !s.step) s.step++; // if nothing changed, the buttons shown before still work
@@ -557,7 +609,7 @@ class Chat {
     const { pages, colour: picked } = s;
     const list = (some: number[]) => (some.length ? formatPages(some) : "");
     const shown = {
-      file: this.file.name, fileId: this.file.id, pageCount: this.file.page_count, copies: s.copies, twoSided: s.twoSided,
+      file: this.file.name, fileId: this.file.id, pageCount: this.file.page_count, copies: s.copies, twoSided: s.twoSided, paper: s.paper ? nameAndSize(s.paper.name, s.paper.size) : "",
       colour: list(picked ?? []), bw: picked ? list(pages.filter((page) => !picked.includes(page))) : "", open: picked ? "" : list(pages),
     };
     if (s.orderId !== null) { // an order keeps the price it was made with
@@ -565,7 +617,7 @@ class Chat {
       return { ...shown, price: { bwCount: o.bw_count, colourCount: o.colour_count, bw: o.bw_count * o.bw_price, colour: o.colour_count * o.colour_price, total: o.total } };
     }
     if (!picked) return { ...shown, price: null };
-    const q = this.shop.quote({ fileId: this.file.id, pages: formatPages(pages), colourPages: list(picked), copies: s.copies });
+    const q = this.shop.quote({ fileId: this.file.id, pages: formatPages(pages), colourPages: list(picked), copies: s.copies, paperId: s.paper?.id });
     return { ...shown, price: { bwCount: q.bwCount, colourCount: q.colourCount, bw: q.bwCount * q.bwPrice, colour: q.colourCount * q.colourPrice, total: q.total } };
   }
 }

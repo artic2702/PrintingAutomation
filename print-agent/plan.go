@@ -10,7 +10,8 @@ type request struct {
 	colour []int // sorted, must be part of pages
 	copies int
 	duplex bool
-	split  bool // send colour sheets and black-and-white sheets to different printers
+	paper  string // such as "A3"; empty leaves it to the printer, as for normal A4
+	split  bool   // send colour sheets and black-and-white sheets to different printers
 }
 
 // job is one run of SumatraPDF. Colour is a property of a whole job, because
@@ -21,6 +22,7 @@ type job struct {
 	colour  bool
 	copies  int
 	duplex  bool
+	paper   string
 }
 
 type plan struct {
@@ -81,7 +83,7 @@ func makePlan(cfg config, req request) (plan, error) {
 		if n := len(runs); n > 0 && runs[n-1].colour == colour {
 			runs[n-1].pages = append(runs[n-1].pages, sheet...)
 		} else {
-			runs = append(runs, job{printer: target, pages: append([]int(nil), sheet...), colour: colour, duplex: req.duplex})
+			runs = append(runs, job{printer: target, pages: append([]int(nil), sheet...), colour: colour, duplex: req.duplex, paper: req.paper})
 		}
 	}
 

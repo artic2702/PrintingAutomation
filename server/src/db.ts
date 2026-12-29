@@ -78,6 +78,28 @@ CREATE TABLE IF NOT EXISTS chat_messages (
 ) STRICT;
 CREATE INDEX IF NOT EXISTS messages_by_chat ON chat_messages (chat_id, id);
 
+-- Papers besides normal A4, which is always there and uses the prices of the shop.
+CREATE TABLE IF NOT EXISTS papers (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  shop_id INTEGER NOT NULL REFERENCES shops(id),
+  name TEXT NOT NULL,
+  size TEXT NOT NULL,
+  bw_price INTEGER NOT NULL CHECK (bw_price >= 0),
+  colour_price INTEGER NOT NULL CHECK (colour_price >= 0),
+  two_sided INTEGER NOT NULL,
+  colour_printer INTEGER NOT NULL, -- 1: always the colour printer
+  available INTEGER NOT NULL
+) STRICT;
+
+-- The paper that is in each printer now. No row means normal A4. Test mode has its own rows, because nobody loads paper for it.
+CREATE TABLE IF NOT EXISTS loaded_papers (
+  shop_id INTEGER NOT NULL REFERENCES shops(id),
+  printer TEXT NOT NULL,
+  test_mode INTEGER NOT NULL,
+  paper_key TEXT NOT NULL,
+  PRIMARY KEY (shop_id, printer, test_mode)
+) STRICT;
+
 -- Chats whose file has not come yet, or is still being read.
 CREATE TABLE IF NOT EXISTS waiting_chats (
   id TEXT PRIMARY KEY,
@@ -104,6 +126,9 @@ export function openDatabase(path: string): DatabaseSync {
   addColumn(db, "orders", "pay_by", "TEXT"); // what the student said: 'upi' or 'counter'
   // The state 'ready' only says that Windows took the pages. This is when the shop checked the paper.
   addColumn(db, "orders", "ready_at", "INTEGER");
+  // A copy of the paper, so later changes in Settings never touch an order. Empty is normal A4. Same key: the same paper in the printer.
+  for (const part of ["paper_name", "paper_size", "paper_key"]) addColumn(db, "orders", part, "TEXT NOT NULL DEFAULT ''");
+  addColumn(db, "orders", "paper_colour_printer", "INTEGER NOT NULL DEFAULT 0");
   for (const detail of ["phone", "hours", "address"]) addColumn(db, "shops", detail, "TEXT NOT NULL DEFAULT ''");
   db.exec("INSERT OR IGNORE INTO shops (id, name) VALUES (1, 'My print shop')");
   return db;

@@ -35,6 +35,13 @@ func sumatraArgs(j job, pdf, outputFile string) []string {
 		formatPages(j.pages), colour, sides, fmt.Sprintf("%dx", j.copies), "collate",
 		"ignore-pdf-print-settings", // the PDF must not change copies or sides
 	}
+	if j.paper != "" {
+		settings = append(settings, "paper="+j.paper)
+		// The files are nearly always A4. Without fit, they stay small on A3.
+		if j.paper != "A4" {
+			settings = append(settings, "fit")
+		}
+	}
 	if outputFile != "" {
 		settings = append(settings, "output="+outputFile)
 	}

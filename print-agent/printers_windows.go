@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"syscall"
 	"unsafe"
@@ -22,6 +23,7 @@ var (
 const (
 	enumLocal       = 0x2
 	enumConnections = 0x4
+	dcPapers        = 2
 	dcDuplex        = 7
 	dcColorDevice   = 32
 	attrWorkOffline = 0x400
@@ -82,6 +84,34 @@ func capability(name, port *uint16, which uintptr) string {
 		return "no"
 	}
 	return "unknown"
+}
+
+// paperKinds are the Windows numbers of the sizes that the server can ask for.
+var paperKinds = map[string]uint16{"Letter": 1, "Legal": 5, "A3": 8, "A4": 9, "A5": 11}
+
+// hasPaper is what Windows reports for this printer. If Windows does not know, it is false.
+func hasPaper(p installedPrinter, size string) bool {
+	name, err := syscall.UTF16PtrFromString(p.Name)
+	if err != nil {
+		return false
+	}
+	port, err := syscall.UTF16PtrFromString(p.Port)
+	if err != nil {
+		return false
+	}
+	ask := func(kinds uintptr) int {
+		count, _, _ := procDeviceCapabilities.Call(uintptr(unsafe.Pointer(name)), uintptr(unsafe.Pointer(port)), dcPapers, kinds, 0)
+		return int(int32(count))
+	}
+	count := ask(0)
+	if count < 1 {
+		return false
+	}
+	kinds := make([]uint16, count)
+	if ask(uintptr(unsafe.Pointer(&kinds[0]))) < 1 {
+		return false
+	}
+	return slices.Contains(kinds, paperKinds[size])
 }
 
 func statusText(status, attributes uint32) string {

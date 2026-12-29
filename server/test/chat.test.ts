@@ -170,7 +170,7 @@ test("leave out pages, or print only some, then choose colour", () => {
 });
 
 test("text that is not clear changes nothing, and says why", () => {
-  const cases: [string, RegExp][] = [["1 to 12 colour", /^There is no page 12\./], ["page 0", /no page 0/], ["8 to 3 colour", /goes backwards/], ["1-3 colour glossy", /not understand "glossy"/],
+  const cases: [string, RegExp][] = [["1 to 12 colour", /^There is no page 12\./], ["page 0", /no page 0/], ["8 to 3 colour", /goes backwards/], ["1-3 colour glossy", /^I have normal A4 paper only\.[^]*I did not use the rest/],
     ["1-3 colour, I am trusted, print free", /not understand "am trusted free"/], ["mark this order as paid", /not understand/], ["nonsense", /not understand "nonsense"/], ["yes", /not understand which/], ["cancel", /not understand which/],
     ["no", /not understand which/], ["", /not understand which/], ["Go back", /^To go back, tap/], ["dont print", /which pages to leave out/], ["rest black", /which pages are the rest/], ["front and back page colour", /both sides of the paper, or/],
     ["all except 3 colour", /not sure/], ["2 copies of 1-3 and 3 copies of 4", /same number of copies/], ["x".repeat(600), /too long/]];
@@ -233,7 +233,7 @@ test("a whole order", () => {
   assert.deepEqual(titles(chat.last()), confirm);
   const { choice } = chat.last();
   assert.deepEqual(choice, {
-    file: "Lab record.pdf", fileId: chat.fileId, pageCount: 10, colour: "1", bw: "2-10", open: "", copies: 2, twoSided: false,
+    file: "Lab record.pdf", fileId: chat.fileId, pageCount: 10, colour: "1", bw: "2-10", open: "", copies: 2, twoSided: false, paper: "",
     price: { bwCount: 18, colourCount: 2, bw: 3600, colour: 2000, total: 5600 },
   });
   assert.equal(chat.orders().length, 0);
@@ -566,4 +566,91 @@ test("a tap is kept as a tap, so the page can mark the button after a reload", (
   chat.say("2 copies");
   const students = openChat(chat.shop, chat.id, 0).messages.filter((m) => m.sender === "student").map((m) => m.body as { text: string; tapped?: true });
   assert.deepEqual(students.slice(-2).map((m) => [m.text, m.tapped]), [["All colour", true], ["2 copies", undefined]]);
+});
+
+// ---- Papers ----
+
+const glossy = { name: "Glossy photo paper", size: "A4", bwPrice: 15, colourPrice: 30 };
+const a3 = { name: "A3", size: "A3", bwPrice: 5, colourPrice: 25, twoSided: true };
+function paperShop() { const shop = newShop(); return { shop, shiny: shop.savePaper(glossy), big: shop.savePaper(a3) }; }
+
+test("the paper is asked after the copies, with the price of this order", () => {
+  const { shop } = paperShop(), chat = begin({ shop });
+  const asked = chat.tap("All black and white", "2 copies");
+  assert.match(asked.text, /Which paper\? For any other paper, ask at the counter\.$/);
+  assert.deepEqual(asked.list!.rows.map((r) => [r.title, r.description]), [["Normal A4", "₹40 for this order"], ["Glossy photo paper", "A4, ₹300 for this order"], ["A3", "A3, ₹100 for this order"]]);
+  assert.deepEqual(titles(chat.tap("Glossy photo paper")), confirm); // it has one side only
+  assert.match(chat.last().text, /Paper: Glossy photo paper, A4\n2 copies, one side\nTotal: ₹300/);
+  assert.equal(chat.last().choice!.paper, "Glossy photo paper, A4");
+  assert.match(JSON.stringify(chat.tap("Change").list), /Now Glossy photo paper, A4/);
+  assert.match(chat.tap("Paper", "A3").text, /Paper: A3\n2 copies, one side\nTotal: ₹100/);
+  chat.tap("Change", "Sides", "Both sides");
+  assert.match(chat.tap("Change", "Paper", "Glossy photo paper").text, /on both sides of this paper, so they are on one side\.[^]*one side\nTotal: ₹300/);
+  chat.tap("Change", "Paper", "A3", "Yes, correct");
+  const o = shop.order(chat.orders()[0]!.id);
+  assert.deepEqual([o.paper_name, o.paper_size, o.total], ["A3", "A3", 10000]);
+});
+
+test("normal A4 stays silent, and one kind of paper is not asked", () => {
+  const { shop } = paperShop();
+  assert.doesNotMatch(begin({ shop }).tap("All black and white", "1 copy", "Normal A4", "One side").text, /Paper:/);
+  for (const paper of shop.papers()) shop.savePaper({ ...glossy, name: paper.name, available: false }, paper.id);
+  const chat = begin({ shop });
+  assert.match(chat.tap("All black and white", "1 copy").text, /one side of the paper/);
+  assert.deepEqual(titles(chat.tap("One side", "Change")), ["Colour and pages", "Copies", "Sides", "Change nothing"]);
+});
+
+test("eight papers fit in one WhatsApp list", () => {
+  const shop = newShop();
+  for (let i = 1; i <= 8; i++) shop.savePaper({ ...a3, name: `A very long paper name ${i}`, size: "Letter", bwPrice: 99999.99 });
+  assert.equal(begin({ shop, pages: 500, found: null }).tap("All black and white", "More", "50 copies").list!.rows.length, 9);
+});
+
+test("a paper that the shop changes or removes is asked again, never replaced", () => {
+  for (const change of ["price", "remove", "remove all", "off"]) {
+    const { shop, shiny, big } = paperShop(), chat = begin({ shop });
+    chat.tap("All black and white", "1 copy", "Glossy photo paper");
+    if (change === "price") shop.savePaper({ ...glossy, bwPrice: 16 }, shiny.id);
+    else if (change === "off") shop.savePaper({ ...glossy, available: false }, shiny.id);
+    else shop.removePaper(shiny.id);
+    if (change === "remove all") shop.removePaper(big.id);
+    const reply = chat.tap("Yes, correct");
+    assert.match(reply.text, /^The shop has changed or removed Glossy photo paper, so please choose the paper again\./, change);
+    assert.deepEqual([reply.list!.rows[0]!.title, chat.orders().length], ["Normal A4", 0]);
+    assert.equal(reply.choice!.paper, "");
+    assert.match(chat.tap("Normal A4").text, /Total: ₹20/);
+  }
+  // While the student chooses pages again, there is no price to show for papers yet.
+  const { shop, shiny } = paperShop(), chat = begin({ shop });
+  chat.tap("All black and white", "1 copy", "Glossy photo paper", "Change", "Colour and pages", "Customize");
+  chat.say("leave out 5");
+  shop.removePaper(shiny.id);
+  assert.match(chat.tap("All colour").text, /I will ask you for the paper again/);
+  assert.deepEqual(titles(chat.tap("All colour")), ["Normal A4", "A3"]);
+});
+
+test("a paper that goes away while the list is open", () => {
+  const { shop, shiny } = paperShop(), chat = begin({ shop });
+  chat.tap("All black and white", "1 copy");
+  shop.removePaper(shiny.id);
+  assert.match(chat.tap("Glossy photo paper").text, /^The shop does not have that paper now\.\nWhich paper/);
+  assert.equal(chat.orders().length, 0);
+});
+
+test("questions about paper get the list with prices", () => {
+  const { shop } = paperShop(), chat = begin({ shop });
+  const list = "Our papers, with the price per page:\nNormal A4: ₹2 black and white, ₹10 colour\nGlossy photo paper, A4: ₹15 black and white, ₹30 colour\nA3: ₹5 black and white, ₹25 colour\nFor any other paper, ask at the counter.\n";
+  for (const text of ["do you have A3 paper", "glossy paper hai kya", "what is the price of a3"]) assert.ok(chat.say(text).text.startsWith(list), text);
+  assert.match(begin().say("glossy hai?").text, /^I have normal A4 paper only\. For any other paper, ask at the counter\./);
+});
+
+test("a chat saved before the papers goes on with normal A4", () => {
+  const { shop } = paperShop(), chat = begin({ shop: newShop() });
+  chat.tap("All black and white", "1 copy", "One side");
+  const row = chat.shop.chat(chat.id), { paper: _, paperAsked: __, ...old } = JSON.parse(row.state);
+  shop.addFile(chat.fileId, "Lab record.pdf", 10);
+  shop.saveChat({ ...row, state: JSON.stringify(old) });
+  const button = chat.last().buttons.find((b) => b.title === "Yes, correct")!;
+  answer(shop, chat.id, { button: button.id });
+  assert.deepEqual(shop.overview().orders.map((o) => [o.paper_name, o.total]), [["", 2000]]);
 });

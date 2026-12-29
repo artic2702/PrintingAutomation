@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { openDatabase } from "../src/db.ts";
 import { detectKind } from "../src/filetypes.ts";
@@ -159,7 +162,6 @@ test("wrong input is refused", () => {
   assert.throws(() => order({ copies: 1.5 }));
   assert.throws(() => order({ copies: "2" }));
   assert.throws(() => order({ colourPages: "9", pages: "1-3" }), /not one of the pages/);
-  assert.throws(() => order({ customer: " " }), /name/);
   assert.throws(() => order({ phone: "<b>" }), /phone/);
   assert.throws(() => order({ twoSided: true, colourPages: "1" }), /two-sided/);
   assert.equal(order({ twoSided: true }).two_sided, 1);
@@ -226,4 +228,167 @@ test("the settings page shows the answers for what is typed, and saves nothing",
   assert.match(previewAnswers(shop.settings())[1]!.answer ?? "", /ask at the counter/);
   assert.equal(shop.settings().bw_price, 200);
   assert.throws(() => shop.readSettings({ ...settings, bwPrice: "" }));
+});
+
+// ---- Papers ----
+
+const glossy = { name: "Glossy photo paper", size: "A4", bwPrice: 15, colourPrice: 30, twoSided: false, colourPrinter: true };
+const a3 = { name: "A3", size: "A3", bwPrice: 5, colourPrice: 25, twoSided: true };
+type Card = { id: number; state: string; paper_wait: { paper: string; sheets: number; orders: number; printer: string; printerName: string } | null };
+const waitOf = (shop: Shop, id: number) => (shop.overview().orders as unknown as Card[]).find((o) => o.id === id)!.paper_wait;
+const paperIn = (shop: Shop, id: number) => shop.paperIsIn(id, waitOf(shop, id)!.printerName);
+/** Prints what can print, and returns the orders. */
+function printAll(shop: Shop) {
+  const done: number[] = [];
+  for (let job = shop.claimJob(); job; job = shop.claimJob()) { done.push(job.orderId); shop.finishJob(job.id, null); }
+  return done;
+}
+
+test("paper prices, and an order that keeps its own copy", () => {
+  const { shop, order } = setup();
+  const paper = shop.savePaper(glossy);
+  const o = order({ paperId: paper.id, colourPages: "1-2", pages: "1-5", copies: 2 });
+  assert.equal(o.total, (3 * 1500 + 2 * 3000) * 2);
+  shop.savePaper({ ...glossy, name: "Shiny", colourPrice: 99, size: "A3", colourPrinter: false }, paper.id);
+  shop.removePaper(paper.id);
+  const after = shop.order(o.id);
+  assert.deepEqual([after.paper_name, after.paper_size, after.paper_colour_printer, after.colour_price, after.total], ["Glossy photo paper", "A4", 1, 3000, o.total]);
+  assert.equal(order().total, 2000); // normal A4 uses the prices of the shop
+});
+
+test("the list of papers: wrong input, the same name, eight at most, not available", () => {
+  const { shop, order } = setup();
+  const { id } = shop.savePaper(a3);
+  for (const [bad, why] of [[{ name: " " }, /name/], [{ name: "x".repeat(25) }, /too long/], [{ name: "normal a4" }, /always there/], [{ size: "A2" }, /size/], [{ bwPrice: undefined }, /price/], [{ colourPrice: -1 }, /price/], [{ name: "a3" }, /already have/]] as const) {
+    assert.throws(() => shop.savePaper({ ...{ ...a3, name: "New" }, ...bad }), why);
+  }
+  shop.savePaper({ ...a3, available: false }, id); // its own name is fine
+  assert.throws(() => order({ paperId: id }), /not available now/);
+  assert.throws(() => order({ paperId: 99 }), /not available now/);
+  assert.throws(() => shop.savePaper(a3, 99), /was removed/);
+  for (let i = 2; i <= 8; i++) shop.savePaper({ ...a3, name: `Paper ${i}` });
+  assert.throws(() => shop.savePaper({ ...a3, name: "Nine" }), /up to 8/);
+});
+
+test("both sides need the paper and the printer", () => {
+  const { shop, order } = setup(); // only the black-and-white printer does both sides
+  const thick = shop.savePaper({ ...a3, name: "Thick", twoSided: false }), big = shop.savePaper(a3), shiny = shop.savePaper({ ...glossy, twoSided: true });
+  assert.throws(() => order({ paperId: thick.id, twoSided: true }), /Thick is printed on one side only/);
+  assert.equal(order({ paperId: big.id, twoSided: true }).two_sided, 1);
+  assert.throws(() => order({ paperId: shiny.id, twoSided: true }), /colour printer is not set up/);
+});
+
+test("special paper waits, and normal A4 after it waits too", () => {
+  const { shop, order } = setup();
+  const paper = shop.savePaper(glossy);
+  const special = order({ paperId: paper.id, pages: "1-3" }), normal = order({ colourPages: "1" }), bw = order(), second = order({ paperId: paper.id, copies: 2, pages: "1" });
+  shop.markPaid(special.id);
+  assert.deepEqual(waitOf(shop, special.id), { paper: "Glossy photo paper, A4", sheets: 3, orders: 1, printer: "colour printer", printerName: "COL" });
+  assert.equal(shop.claimJob(), null);
+  shop.markPaid(second.id);
+  assert.equal(waitOf(shop, special.id)!.sheets, 5); // one change of paper is for both
+  shop.markPaid(bw.id);
+  assert.deepEqual(printAll(shop), [bw.id]); // the other printer goes on
+  paperIn(shop, special.id);
+  shop.markPaid(normal.id);
+  const job = shop.claimJob()!;
+  assert.deepEqual([job.orderId, job.paper, job.blackAndWhite.name], [special.id, "A4", "COL"]);
+  shop.finishJob(job.id, null);
+  assert.deepEqual(printAll(shop), [second.id]);
+  assert.deepEqual(waitOf(shop, normal.id), { paper: "normal A4", sheets: 10, orders: 1, printer: "colour printer", printerName: "COL" });
+  const also = order({ colourPages: "2" });
+  shop.markPaid(also.id);
+  paperIn(shop, normal.id);
+  assert.deepEqual(printAll(shop), [normal.id, also.id]);
+  shop.printAgain(special.id); // now normal A4 is loaded, so it asks again
+  assert.equal(shop.claimJob(), null);
+  assert.ok(waitOf(shop, special.id));
+  shop.cancel(special.id);
+  assert.equal(shop.order(special.id).state, "cancelled");
+  assert.throws(() => shop.paperIsIn(special.id, "COL"), /already changed/);
+});
+
+test("without special paper nothing waits", () => {
+  const { shop, order } = setup();
+  const ids = [order({ colourPages: "1" }), order(), order({ trusted: true })].map((o) => o.id);
+  shop.markPaid(ids[0]!); shop.markPaid(ids[1]!);
+  assert.deepEqual(printAll(shop).sort(), ids);
+});
+
+test("one printer for both is one paper tray", () => {
+  const { shop, order } = setup();
+  shop.saveSettings({ ...settings, bwPrinter: "ONE", colourPrinter: "ONE" });
+  const special = order({ paperId: shop.savePaper(glossy).id }), normal = order();
+  shop.markPaid(special.id);
+  assert.equal(waitOf(shop, special.id)!.printer, "printer");
+  paperIn(shop, special.id);
+  shop.markPaid(normal.id);
+  assert.deepEqual(printAll(shop), [special.id]);
+  assert.equal(waitOf(shop, normal.id)!.paper, "normal A4");
+});
+
+test("the paper cannot be changed under a print, or for another printer than the card said", () => {
+  const { shop, order } = setup();
+  const normal = order({ colourPages: "1" }), special = order({ paperId: shop.savePaper(glossy).id });
+  shop.markPaid(normal.id);
+  const job = shop.claimJob()!;
+  shop.markPaid(special.id);
+  assert.throws(() => paperIn(shop, special.id), /printing there now/);
+  shop.finishJob(job.id, null);
+  assert.throws(() => shop.paperIsIn(special.id, "BW"), /already changed/);
+  paperIn(shop, special.id);
+  assert.deepEqual(printAll(shop), [special.id]);
+});
+
+test("paper that a student brings is only for that order", () => {
+  const { shop, order } = setup();
+  const own = { name: "Own card", size: "A5", price: 3 };
+  assert.throws(() => order({ otherPaper: { ...own, price: undefined } }), /price/);
+  const one = order({ otherPaper: own, colourPages: "1" }), two = order({ otherPaper: own, colourPages: "1" });
+  assert.equal(one.total, 10 * 300);
+  for (const o of [one, two]) shop.markPaid(o.id);
+  paperIn(shop, one.id);
+  assert.deepEqual(printAll(shop), [one.id]); // the other student brought other sheets
+  assert.equal(waitOf(shop, two.id)!.paper, "Own card, A5");
+});
+
+test("an older print program does not get special paper, and test mode does not count as loaded", () => {
+  const { shop, order } = setup();
+  const special = order({ paperId: shop.savePaper(a3).id });
+  shop.markPaid(special.id);
+  paperIn(shop, special.id);
+  assert.equal(shop.claimJob(Date.now(), false), null);
+  assert.deepEqual([shop.order(special.id).state, /too old/.test(shop.order(special.id).problem!)], ["hold", true]);
+  shop.testMode = false;
+  shop.printAgain(special.id);
+  assert.ok(waitOf(shop, special.id)); // nobody has put paper in the real printer
+  shop.testMode = true;
+  assert.equal(shop.claimJob()!.paper, "A3");
+});
+
+test("a walk-in customer needs no name, and pays and prints with one press", () => {
+  const { shop, order } = setup();
+  const o = order({ customer: "", paid: true, total: 2000 });
+  assert.deepEqual([o.customer, o.state, o.paid_at !== null], ["", "printing", true]);
+  assert.deepEqual(printAll(shop), [o.id]);
+  assert.throws(() => order({ paid: true, total: 1900 }), /price has changed/);
+  assert.equal(shop.overview().orders.length, 1); // nothing half made
+  const big = order({ trusted: true, colourPages: "1-10", copies: 2, paid: true, total: 20000 });
+  assert.equal(big.state, "printing");
+  assert.equal(order({ customer: "" }).state, "waiting");
+});
+
+test("a database from before the papers keeps its orders", () => {
+  const dir = mkdtempSync(join(tmpdir(), "db-")), path = join(dir, "shop.db");
+  const old = openDatabase(path), before = new Shop(old, 1);
+  before.saveSettings(settings);
+  before.addFile("f", "a.pdf", 3);
+  const { id } = before.createOrder({ fileId: "f", customer: "Asha", copies: 1 });
+  before.markPaid(id);
+  old.exec("DROP TABLE papers; DROP TABLE loaded_papers;" + ["paper_name", "paper_size", "paper_key", "paper_colour_printer"].map((c) => `ALTER TABLE orders DROP COLUMN ${c};`).join(""));
+  old.close();
+  const shop = new Shop(openDatabase(path), 1), o = shop.order(id);
+  assert.deepEqual([o.customer, o.total, o.state, o.paper_key, shop.settings().bw_printer], ["Asha", 600, "printing", "", "BW"]);
+  assert.equal(shop.claimJob()!.paper, "");
+  rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
 });

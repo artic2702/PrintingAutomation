@@ -49,6 +49,10 @@ dashboard's Settings, not from `config.json`.
 - `test` (the default): pages are saved in `test-output`. No paper is used.
 - `real`: pages come out of the chosen printers.
 
+For a paper size such as A3, the program first asks Windows if the printer has
+that size. If not, nothing prints and the order goes on hold. SumatraPDF then gets
+`paper=A3,fit`. Normal A4 orders name no size, so the printer uses its usual one.
+
 If the program stops in the middle of an order, the order goes on hold. It is
 not printed again by itself, because some pages may already be on paper.
 

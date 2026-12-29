@@ -11,6 +11,7 @@ const questions: Record<string, string[]> = {
   hours: ["what time do you open", "when do you close", "are you open now", "is the shop open", "shop timing", "opening hours", "timings kya hai", "dukan kab khulti hai", "kab tak khula hai", "kitne baje band hota hai", "are you open on sunday",
     "till when are you open", "shop kab band hoga", "timming?", "how long are you open today", "aaj khula hai kya"],
   address: ["where is the shop", "where are you", "shop address", "adress please", "send location", "shop kahan hai", "dukan kidhar hai", "aap kahan ho", "where is your shop located", "how do i get directions"],
+  papers: ["do you have A3 paper", "glossy paper hai kya", "which papers do you have", "photo paper available?", "bond paper", "is a5 possible", "paper size?", "thick paper milega", "what paper do you use"],
 };
 test("common questions are found, also in Hinglish and with small typos", () => {
   const wrong = Object.entries(questions).flatMap(([topic, texts]) => texts.map((text) => [text, topic, findQuestions(text).join()]).filter(([, want, got]) => want !== got));
@@ -21,6 +22,6 @@ test("common questions are found, also in Hinglish and with small typos", () => 
 test("other messages are not taken for a question", () => {
   const others = ["", "hello", "yes", "cancel", "thanks", "ok done", "1-3 colour, rest black", "print me the pdf coloured 10 pages", "print me all the pages and front page should be coloured", "all black, 2 copies, both sides", "change", "I want to change the pages",
     "who won the match", "what is your name", "tell me a joke", "do you sell pens", "my email address is a@b.c", "send it to my email", "I paid", "payment ho gaya", "older file", "open the pdf", "when I open the file it is blank", "close the app",
-    "can you do my homework", "are you a bot", "I am ready", "make it nice", "leave out 5", "1 se 5 rangeen, baaki sab simple", "page 3 kahan hai", "x".repeat(9000)];
+    "can you do my homework", "are you a bot", "I am ready", "make it nice", "leave out 5", "1 se 5 rangeen, baaki sab simple", "page 3 kahan hai", "print my question paper", "this is my exam paper", "A4", "x".repeat(9000)];
   assert.deepEqual(others.filter((text) => findQuestions(text).length).map((text) => `${text}: ${findQuestions(text)}`), []);
 });

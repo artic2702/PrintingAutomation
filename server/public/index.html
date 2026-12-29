@@ -96,7 +96,7 @@
       <div class="order-side">
         <fieldset id="choices" disabled>
           <div class="pair">
-            <label>Student’s name <input name="customer" maxlength="80" required autocomplete="off"></label>
+            <label>Name (optional) <input name="customer" maxlength="80" placeholder="Walk-in" autocomplete="off"></label>
             <label>Phone (optional) <input name="phone" type="tel" maxlength="20" autocomplete="off"></label>
           </div>
           <div class="pair">
@@ -106,15 +106,17 @@
           <div>
             <div class="pair">
               <label class="copies">Copies <input name="copies" type="number" min="1" max="99" value="1" required></label>
-              <label class="check"><input name="twoSided" type="checkbox"> <span>Print on both sides</span></label>
+              <label>Paper <select name="paper"></select></label>
             </div>
+            <label class="check"><input name="twoSided" type="checkbox"> <span>Print on both sides</span></label>
             <label class="check"><input name="trusted" type="checkbox"> <span>Trusted student: print now, pay at collection</span></label>
           </div>
         </fieldset>
         <footer>
           <div role="status"><strong id="quote-total"></strong><p id="quote"></p></div>
+          <button type="button" id="close-order" class="link">Close</button>
           <p class="error" role="alert"></p>
-          <div class="pair"><button id="save-order" class="main" disabled>Add order</button><button type="button" id="close-order">Close</button></div>
+          <div class="pair"><button type="button" id="paid-order" class="main" disabled>Paid, print now</button><button id="save-order" disabled>Add order</button></div>
         </footer>
       </div>
     </form>
@@ -171,6 +173,14 @@
             <label class="limit">Trusted students, up to ₹ <input name="trustedLimit" type="number" min="0" step="0.01" required></label>
           </div>
         </section>
+        <section class="group" id="set-papers">
+          <div><h2>Papers</h2><p>Normal A4 is always there, with the prices above. Changes to other papers are saved at once.</p></div>
+          <div>
+            <ul id="papers"></ul>
+            <p id="paper-add-title"></p>
+            <div id="paper-add"></div>
+          </div>
+        </section>
         <section class="group" id="set-shop">
           <div><h2>Shop details</h2><p>Leave a field empty if you do not want to share it.</p></div>
           <div class="fields">
@@ -220,6 +230,28 @@
   <img id="qr-big" alt="UPI QR code of the shop">
   <p>Check that the money has arrived, then press “Mark paid and print”.</p>
   <div class="actions"><button type="button" data-close>Close</button><button type="button" id="qr-paid" class="main">Mark paid and print</button></div>
+</dialog>
+
+<dialog id="paper-dialog" aria-labelledby="paper-title">
+  <form>
+    <h2 id="paper-title"></h2>
+    <div class="pair">
+      <label>Name <input name="name" maxlength="24" required autocomplete="off"></label>
+      <label class="size">Size <select name="size" required><option>A4</option><option>A3</option><option>A5</option><option>Letter</option><option>Legal</option></select></label>
+    </div>
+    <div class="pair" id="paper-prices">
+      <label>Black and white, ₹ <input name="bwPrice" type="number" min="0" step="0.01" required></label>
+      <label>Colour, ₹ <input name="colourPrice" type="number" min="0" step="0.01" required></label>
+    </div>
+    <label id="paper-one-price">Price for each page, ₹ <input name="price" type="number" min="0" step="0.01" required></label>
+    <div id="paper-rules">
+      <label>Printer <select name="colourPrinter"><option value="">Usual printer</option><option value="1">Always the colour printer</option></select></label>
+      <label class="check"><input name="twoSided" type="checkbox"> <span>Can be printed on both sides</span></label>
+      <label class="check"><input name="available" type="checkbox"> <span>Available now</span></label>
+    </div>
+    <p class="error" role="alert"></p>
+    <div class="actions"><button type="button" class="link" id="paper-remove">Remove</button><button type="button" data-close>Close</button><button class="main" id="paper-save"></button></div>
+  </form>
 </dialog>
 
 <dialog id="page-dialog" aria-labelledby="page-title">

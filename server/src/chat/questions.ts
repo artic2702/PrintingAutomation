@@ -2,7 +2,7 @@
 // rules, no outside service. If no rule fits clearly, there is no question.
 import { oneTypo } from "./read.ts";
 
-export type Topic = "status" | "prices" | "hours" | "address";
+export type Topic = "status" | "prices" | "hours" | "address" | "papers";
 
 const known = ["ready", "status", "order", "price", "prices", "charge", "charges", "address", "location", "timing", "timings", "collect"];
 /** Real words that are one letter away from a known one. */
@@ -35,11 +35,14 @@ function topicsIn(text: string): Topic[] {
   if (hours) topics.push("hours");
   if (!has("email|e mail|mail|web|website|ip") && (has("address|location|directions") || has(`where (?:is|are|r) (?:the |your |ur )?(?:${shop}|print shop|xerox shop)`)
     || has("(?:shop|store|dukan) .*(?:kahan|kidhar)|(?:kahan|kidhar) .*(?:shop|store|dukan)|kahan aana|kidhar aana|kahan ho|kidhar ho"))) topics.push("address");
+  // "Paper" alone can be a question paper to print, so it needs the form of a question.
+  if (has("a3|a5|glossy|(?:photo|bond|legal|letter|chart|thick|card|special|sticker) (?:paper|size|sheets?)|card ?stock|cardstock|thick card|paper (?:sizes?|types?|kinds?|quality)|(?:types?|kinds?|sizes?) of papers?")
+    || has("(?:which|what|any other|other|different|kaunsa|kaun sa|konsa|kaise) papers?") || has("papers? (?:hai kya|available|milega|milta hai)")) topics.push("papers");
   return topics;
 }
 
 export function findQuestions(text: string): Topic[] {
-  const words = text.slice(0, 500).normalize("NFKC").toLowerCase().replace(/['’`]/g, "").match(/[\p{L}\p{M}]+/gu) ?? [];
+  const words = text.slice(0, 500).normalize("NFKC").toLowerCase().replace(/['’`]/g, "").match(/a[35]\b|[\p{L}\p{M}]+/gu) ?? [];
   return topicsIn(words.map((word) => {
     if (Object.hasOwn(spellings, word)) return spellings[word]!;
     if (word.length < 5 || known.includes(word) || different.has(word)) return word;

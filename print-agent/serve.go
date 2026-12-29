@@ -27,6 +27,7 @@ type serverJob struct {
 	ColourPages   string  `json:"colourPages"`
 	Copies        int     `json:"copies"`
 	TwoSided      bool    `json:"twoSided"`
+	Paper         string  `json:"paper"` // empty for normal A4
 	BlackAndWhite printer `json:"blackAndWhite"`
 	Colour        printer `json:"colour"`
 }
@@ -150,7 +151,7 @@ func (w worker) next() (bool, error) {
 	var claimed struct {
 		Job *serverJob `json:"job"`
 	}
-	if err := w.call("claim", map[string]any{"testMode": w.testMode, "printers": list}, &claimed); err != nil {
+	if err := w.call("claim", map[string]any{"testMode": w.testMode, "printers": list, "knowsPaper": true}, &claimed); err != nil {
 		return false, err
 	}
 	if claimed.Job == nil {
@@ -191,7 +192,10 @@ func (w worker) printJob(job serverJob) error {
 	if err != nil {
 		return err
 	}
-	req := request{copies: job.Copies, duplex: job.TwoSided}
+	if _, known := paperKinds[job.Paper]; job.Paper != "" && !known {
+		return fmt.Errorf("the print program does not know the paper size %q. Nothing was printed", job.Paper)
+	}
+	req := request{copies: job.Copies, duplex: job.TwoSided, paper: job.Paper}
 	if req.pages, err = parsePages(job.Pages, count); err != nil {
 		return err
 	}

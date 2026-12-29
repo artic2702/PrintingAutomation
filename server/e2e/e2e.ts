@@ -122,6 +122,28 @@ try {
   await call("POST", `/api/orders/${over.id}/cancel`, {});
   console.log("ok  trusted student at Rs 110: must pay first");
 
+  // A3 waits for its paper, comes out as A3, and the normal order after it waits for normal A4.
+  const paper = await call("POST", "/api/papers", { name: "Test A3", size: "A3", bwPrice: 5, colourPrice: 25, colourPrinter: true });
+  assert.ok(paper.id, JSON.stringify(paper));
+  try {
+    const paidNow = async (extra: object, total: number) => call("POST", "/api/orders", { fileId: (await upload("notes.pdf")).id, copies: 1, pages: "1-2", colourPages: "1", paid: true, total, ...extra });
+    const paperIn = async (id: number) => call("POST", `/api/orders/${id}/paper-in`, { printer: (await find(id)).paper_wait.printerName });
+    const size = (id: number) => savedFiles(id).map((path) => /\/MediaBox\s*\[\s*[\d.]+ [\d.]+ (\d+)[\d.]* (\d+)/.exec(readFileSync(join(output, path), "latin1"))!.slice(1).join("x"));
+    const big = await paidNow({ paperId: paper.id }, 3000);
+    await new Promise((r) => setTimeout(r, 5000));
+    assert.deepEqual([(await find(big.id)).state, savedFiles(big.id)], ["printing", []]);
+    await paperIn(big.id);
+    await waitFor(big.id, "ready");
+    const normal = await paidNow({}, 1200);
+    await new Promise((r) => setTimeout(r, 5000));
+    assert.deepEqual([(await find(normal.id)).paper_wait.paper, savedFiles(normal.id)], ["normal A4", []]);
+    await paperIn(normal.id);
+    await waitFor(normal.id, "ready");
+    assert.deepEqual([size(big.id), size(normal.id)], [["841x1190", "841x1190"], ["595x841", "595x841"]]);
+    for (const id of [big.id, normal.id]) { await call("POST", `/api/orders/${id}/ready`, {}); await call("POST", `/api/orders/${id}/handed-over`, {}); }
+  } finally { await call("DELETE", `/api/papers/${paper.id}`); }
+  console.log("ok  A3 waited for its paper and came out as A3; the normal order after it waited for normal A4");
+
   await call("PUT", "/api/settings", { ...settings, bwPrinter: "Broken printer" });
   const broken = await call("POST", "/api/orders", { fileId: (await upload("assignment.docx")).id, customer: "Test broken printer", copies: 1 });
   await call("POST", `/api/orders/${broken.id}/paid`, {});

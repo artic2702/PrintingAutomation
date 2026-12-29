@@ -28,10 +28,11 @@ type app struct {
 	out      io.Writer
 	printers func() ([]installedPrinter, error)
 	sumatra  func(path string, args []string) error
+	hasPaper func(p installedPrinter, size string) bool
 }
 
 func main() {
-	a := app{in: os.Stdin, out: os.Stdout, printers: listPrinters, sumatra: runSumatra}
+	a := app{in: os.Stdin, out: os.Stdout, printers: listPrinters, sumatra: runSumatra, hasPaper: hasPaper}
 	err := a.run(os.Args[1:])
 	if err != nil && !errors.Is(err, flag.ErrHelp) {
 		fmt.Fprintln(os.Stderr, "Error:", err)
@@ -254,13 +255,18 @@ func (a app) checkInstalled(jobs []job) error {
 	if err != nil {
 		return err
 	}
-	names := map[string]bool{}
+	byName := map[string]installedPrinter{}
 	for _, p := range installed {
-		names[strings.ToLower(p.Name)] = true
+		byName[strings.ToLower(p.Name)] = p
 	}
 	for _, j := range jobs {
-		if !names[strings.ToLower(j.printer.Name)] {
+		p, found := byName[strings.ToLower(j.printer.Name)]
+		if !found {
 			return fmt.Errorf("printer %q was not found on this computer: choose the printer again", j.printer.Name)
+		}
+		// Some drivers use another size without a word, so this is checked before anything prints.
+		if j.paper != "" && !a.hasPaper(p, j.paper) {
+			return fmt.Errorf("the printer %q cannot print on %s, or Windows does not know that it can. Nothing was printed", j.printer.Name, j.paper)
 		}
 	}
 	return nil

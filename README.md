@@ -28,7 +28,9 @@ kept. `docker compose down -v` also deletes all orders and files.
 
 1. Open Settings. Choose the printers, check the prices and add your UPI QR.
 2. Press "Add an order", choose a file and click the pages that need colour.
-3. When the student has paid, press "Mark paid and print".
+   A customer at the counter does not need a name. If they pay at once, press
+   "Paid, print now".
+3. When a student pays later, press "Mark paid and print".
 4. When the student collects it, press "Hand over". It then
    moves to Today.
 
@@ -52,6 +54,23 @@ then does the student read that it is ready, for now in the test chat only.
 **Test mode is on at first.** Finished pages are saved in `test-output` and no
 paper is used. To print on paper, change `PRINT_MODE=test` to `PRINT_MODE=real`
 in `.env` and start again.
+
+## Other papers
+
+Normal A4 is always there. Add others in Settings, under Papers, such as A3,
+glossy photo paper or thick card, each with its own prices. Then you can choose
+the paper in "Add an order", and students are asked "Which paper?". For paper
+that a student brings, choose "Other paper" in "Add an order".
+
+An order on another paper waits until you put that paper in the printer and press
+"Paper is in, print". The next normal order on that printer then waits too, until
+you press "Normal A4 is in, print". So nothing prints on the wrong paper. The
+other printer goes on meanwhile. Take out the paper only when the printer has
+stopped: the program knows when Windows has the pages, not when they are printed.
+
+A page is made larger or smaller to fill A3, A5, Letter or Legal paper. The
+printer must be able to take that size. If Windows says it cannot, the order goes
+on hold and nothing prints.
 
 ## Rules
 

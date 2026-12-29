@@ -7,6 +7,7 @@ import { UserError } from "./errors.ts";
 import { detectKind } from "./filetypes.ts";
 import { readBody, send, sendError, sendJson } from "./http.ts";
 import { formatPages, parsePages } from "./pages.ts";
+import { nameAndSize } from "./papers.ts";
 import { Shop } from "./shop.ts";
 import { answer, openChat, orderReady, previewAnswers, startChat } from "./chat/chat.ts";
 
@@ -92,7 +93,8 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     if (route === "POST /api/agent/claim") {
       const body = await readJson(req);
       agent = { seen: Date.now(), testMode: body.testMode !== false, printers: Array.isArray(body.printers) ? body.printers.slice(0, 100) : [] };
-      return sendJson(res, 200, { job: shop.claimJob() });
+      shop.testMode = agent.testMode;
+      return sendJson(res, 200, { job: shop.claimJob(Date.now(), body.knowsPaper === true) });
     }
     if ((match = /^GET \/api\/agent\/jobs\/(\d+)\/file$/.exec(route))) {
       const order = shop.order(shop.sentJob(Number(match[1])).order_id);
@@ -118,7 +120,7 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     const patience = overview.orders.some((o) => o.at_printer) ? 5 * 60_000 : 15_000;
     const connected = agent !== null && Date.now() - agent.seen < patience;
     return sendJson(res, 200, {
-      ...overview, settings: shop.settings(),
+      ...overview, settings: shop.settings(), papers: shop.papers().map((paper) => ({ ...paper, words: nameAndSize(paper.name, paper.size) })),
       agent: { connected, testMode: agent?.testMode ?? true, printers: agent?.printers ?? [] },
     });
   }
@@ -154,14 +156,22 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
   if ((match = /^POST \/api\/chats\/([0-9a-f-]{36})\/messages$/.exec(route))) {
     return sendJson(res, 200, answer(shop, match[1]!, await readJson(req)));
   }
-  if ((match = /^POST \/api\/orders\/(\d{1,15})\/(paid|ready|handed-over|print-again|cancel)$/.exec(route))) {
+  if ((match = /^POST \/api\/orders\/(\d{1,15})\/(paid|paper-in|ready|handed-over|print-again|cancel)$/.exec(route))) {
     const id = Number(match[1]);
     const body = await readJson(req);
     if (match[2] === "paid") shop.markPaid(id);
+    else if (match[2] === "paper-in") shop.paperIsIn(id, body.printer);
     else if (match[2] === "ready") orderReady(shop, id);
     else if (match[2] === "handed-over") shop.handOver(id, body.paid === true);
     else if (match[2] === "print-again") shop.printAgain(id);
     else shop.cancel(id);
+    return sendJson(res, 200, { ok: true });
+  }
+  if (route === "POST /api/papers") return sendJson(res, 201, shop.savePaper(await readJson(req)));
+  if ((match = /^(PUT|DELETE) \/api\/papers\/(\d{1,15})$/.exec(route))) {
+    const id = Number(match[2]);
+    if (match[1] === "PUT") return sendJson(res, 200, shop.savePaper(await readJson(req), id));
+    shop.removePaper(id);
     return sendJson(res, 200, { ok: true });
   }
   if (route === "PUT /api/settings") {

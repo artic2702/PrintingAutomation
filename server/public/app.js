@@ -4,6 +4,7 @@ const count = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 const clock = (time) => new Date(time).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
 const isToday = (time) => new Date(time).toDateString() === new Date().toDateString();
 const when = (time) => `${isToday(time) ? "" : `${new Date(time).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}, `}${clock(time)}`;
+const nameOf = (o) => o.customer || "Walk-in"; // a customer at the counter does not need a name
 const capital = (text) => text && text[0].toUpperCase() + text.slice(1);
 
 /** Builds an element. Text is always set as text, never as HTML. */
@@ -93,7 +94,7 @@ const copyWords = (copies, twoSided) => [copies === 1 ? "One copy" : `${copies} 
 function pageWords(o) {
   const pages = pageSet(o.pages).size, colour = pageSet(o.colour_pages).size;
   return [colour === pages ? count(pages, "colour page") : count(pages, "page"), colour > 0 && colour < pages && `${colour} in colour`,
-    o.copies > 1 && `${o.copies} copies`, o.two_sided && "both sides"].filter(Boolean).join(", ");
+    o.copies > 1 && `${o.copies} copies`, o.two_sided && "both sides", o.paper && `on ${o.paper}`].filter(Boolean).join(", ");
 }
 /** Lines with a label on the left and a value on the right. */
 const rows = (...list) => h("dl", { className: "rows" }, ...list.filter(Boolean).map(([label, value, className = ""]) =>
@@ -135,13 +136,16 @@ let noticeText = "";
 /** One problem at a time, the most serious first, with what to do. */
 function showNotice() {
   let text = "", go = null;
-  const held = data ? data.orders.filter((o) => o.state === "hold") : [];
+  const held = data ? data.orders.filter((o) => o.state === "hold") : [], noPaper = data ? data.orders.filter((o) => o.paper_wait) : [];
   if (offline) text = offline;
   else if (!data.agent.connected) text = "The print program is not running, so nothing will print. Run start.ps1.";
   else if (held.length && $("#view-orders").hidden) {
     text = held.length === 1 ? `Order ${held[0].id} is on hold.` : `${held.length} orders are on hold.`;
-    go = button("Show orders", () => { location.hash = "orders"; });
+  } else if (noPaper.length && $("#view-orders").hidden) {
+    const { orders } = noPaper[0].paper_wait;
+    text = `${paperTask(noPaper[0])}.${orders === 1 ? ` Order ${noPaper[0].id} waits for it.` : noPaper[0].paper ? "" : ` ${orders} orders wait for it.`}`;
   }
+  if (text && $("#view-orders").hidden && !offline && data.agent.connected) go = button("Show orders", () => { location.hash = "orders"; });
   if (text === noticeText) return;
   noticeText = text;
   $("#notice").hidden = !text;
@@ -176,7 +180,7 @@ function sync(list, items, build) {
 
 // ---- Orders ----
 
-const matches = (o, text) => !text || [`#${o.id}`, `order ${o.id}`, o.customer, o.phone, o.file_name].some((v) => v.toLowerCase().includes(text));
+const matches = (o, text) => !text || [`#${o.id}`, `order ${o.id}`, nameOf(o), o.phone, o.file_name].some((v) => v.toLowerCase().includes(text));
 const typed = (selector) => $(selector).value.trim().toLowerCase();
 
 for (const lane of lanes) {
@@ -209,8 +213,8 @@ function draw() {
   const text = typed("#search"), now = new Map();
   for (const lane of lanes) {
     const all = orders.filter(lane.has);
-    // Problems come first, then prints to check, and then the oldest.
-    const list = all.filter((o) => matches(o, text)).sort((a, b) => (b.state === "hold") - (a.state === "hold") || toCheck(b) - toCheck(a) || a.id - b.id);
+    // Problems come first, then orders that need other paper, then prints to check, and then the oldest.
+    const list = all.filter((o) => matches(o, text)).sort((a, b) => (b.state === "hold") - (a.state === "hold") || !!b.paper_wait - !!a.paper_wait || toCheck(b) - toCheck(a) || a.id - b.id);
     for (const o of all) now.set(o.id, lane.key);
     lane.about.textContent = !all.length ? "No orders" : text ? `${list.length} of ${count(all.length, "order")}` : [count(all.length, "order"), lane.money(all)].filter(Boolean).join(", ");
     lane.none.remove();
@@ -224,21 +228,26 @@ function draw() {
   markOpen();
   drawSetup();
   fillPrinters();
+  drawPapers();
+  const papers = JSON.stringify(data.papers);
+  if (papers !== papersText) { papersText = papers; fillPapers(); updateQuote(); }
 }
+let papersText = "";
 
 /** What can be done with an order: one main action, and the others. */
 function actions(o) {
-  const cancel = { label: "Cancel order", run: () => askFirst(`Cancel order ${o.id}?`, `${o.customer}, ${o.file_name}.${o.paid_at ? ` ${money(o.total)} was paid. Give it back to the student.` : ""}`, "Cancel order", () => act(o, "cancel", {}, `Cancelled: order ${o.id}`)) };
-  const again = { label: "Print again", run: () => askFirst(`Print order ${o.id} again?`, "It uses paper again.", "Print again", () => act(o, "print-again", {}, `Printing again: order ${o.id}`), false) };
-  const paid = { label: "Mark paid and print", run: () => act(o, "paid", {}, data.agent.connected ? `Paid and printing: ${o.customer}, order ${o.id}` : `Paid: order ${o.id}. It prints when the print program is running.`) };
+  const cancel = { label: "Cancel order", run: () => askFirst(`Cancel order ${o.id}?`, `${nameOf(o)}, ${o.file_name}.${o.paid_at ? ` ${money(o.total)} was paid. Give it back to the student.` : ""}`, "Cancel order", () => act(o, "cancel", {}, `Cancelled: order ${o.id}`)) };
+  const again = { label: "Print again", run: () => askFirst(`Print order ${o.id} again?`, "It uses paper again.", "Print again", () => act(o, "print-again", {}, printing("Printing again")), false) };
+  const paid = { label: "Mark paid and print", run: () => act(o, "paid", {}, printing("Paid and printing", "Paid")) };
+  const load = o.paper_wait && { label: `${o.paper ? "Paper" : "Normal A4"} is in, print`, run: () => act(o, "paper-in", { printer: o.paper_wait.printerName }, printing("Printing")) };
   const qr = data.settings.qr_type && { label: "Show QR", run: () => showQr(o, paid) };
   const chat = o.chat_id && { label: "Show chat", run: () => { openChat(o.chat_id); location.hash = "messages"; } };
   const ready = o.chat_id ? { label: "Ready, tell student", run: () => act(o, "ready", {}, `Ready: order ${o.id}. Told in the test chat only.`) }
     : { label: "Ready", run: () => act(o, "ready", {}, `Ready: order ${o.id}`) };
   return {
     waiting: { main: paid, others: [qr, chat, cancel] },
-    printing: { others: [chat, !o.at_printer && cancel] },
-    hold: { main: { label: "Print again", run: () => act(o, "print-again", {}, `Printing again: order ${o.id}`) }, others: [chat, cancel] },
+    printing: { main: load, others: [chat, !o.at_printer && cancel] },
+    hold: { main: { label: "Print again", run: () => act(o, "print-again", {}, printing("Printing again")) }, others: [chat, cancel] },
     ready: toCheck(o) ? { main: ready, others: [again, chat] } : {
       main: o.paid_at ? { label: "Hand over", run: () => act(o, "handed-over", {}, `Handed over: order ${o.id}`) }
         : { label: `${money(o.total)} paid, hand over`, run: () => act(o, "handed-over", { paid: true }, `Paid and handed over: order ${o.id}`) },
@@ -248,20 +257,32 @@ function actions(o) {
   }[o.state];
 }
 
+/** What happens now with an order that should print. */
+const printing = (words, first = words) => (o) => (o.paper_wait ? `Order ${o.id} needs paper first. ${paperTask(o)}`
+  : data.agent.connected ? `${words}: ${nameOf(o)}, order ${o.id}` : `${first}: order ${o.id}. It prints when the print program is running.`);
+
+/** done is a text, or makes one from the order as it is after this. */
 async function act(o, action, body, done) {
   if (busy.has(o.id)) return;
   busy.add(o.id);
   try {
     await api("POST", `/api/orders/${o.id}/${action}`, body);
-    toast(done);
-  } catch (error) { toast(error.message); }
+    await refresh();
+    toast(typeof done === "string" ? done : done(data.orders.find((one) => one.id === o.id) ?? o));
+  } catch (error) { toast(error.message); await refresh(); }
   busy.delete(o.id);
-  await refresh();
+}
+
+/** What to put in which printer. One change of paper can be for several orders. */
+function paperTask(o) {
+  const { paper, sheets, orders, printer } = o.paper_wait;
+  return o.paper ? `Put ${paper}, ${count(sheets, "sheet")}${orders > 1 ? ` for ${orders} orders` : ""}, in the ${printer}` : `Put normal A4 back in the ${printer}`;
 }
 
 /** What the shop should know about this order now, or null. */
 function stateLine(o) {
   if (o.state === "hold") return h("p", { className: "state held", textContent: capital(o.problem).replace(/\.$/, "") });
+  if (o.paper_wait) return h("p", { className: "state load", textContent: paperTask(o) });
   // An order with any colour page is printed on the colour printer.
   if (o.state === "printing") return h("p", { className: "state now", textContent: o.at_printer ? `Printing on the ${o.colour_pages ? "colour" : "black-and-white"} printer` : "Waiting for the printer" });
   if (toCheck(o)) return h("p", { className: "state now", textContent: `Printed. Check the paper${o.paid_at ? "" : ". Not paid yet"}` });
@@ -275,7 +296,7 @@ function placed(o) {
 const fileName = (o) => (o.file_deleted ? "File deleted" : o.file_name);
 /** The name opens the order at the side. */
 function nameButton(o) {
-  const name = button(o.customer, () => openPanel(o.id), "name");
+  const name = button(nameOf(o), () => openPanel(o.id), "name");
   name.setAttribute("aria-expanded", o.id === openId);
   return name;
 }
@@ -371,12 +392,12 @@ function drawPanel() {
   if (text === panelText) return;
   panelText = text;
   $("#panel").hidden = false;
-  $("#panel-head").replaceChildren(h("h2", { id: "panel-name", textContent: o.customer }), h("p", { textContent: placed(o) }), o.phone && h("p", { textContent: o.phone }));
+  $("#panel-head").replaceChildren(h("h2", { id: "panel-name", textContent: nameOf(o) }), h("p", { textContent: placed(o) }), o.phone && h("p", { textContent: o.phone }));
   const facts = [o.paid_at && `Paid at ${when(o.paid_at)}.`, o.trusted && !o.paid_at && "Trusted student, can pay at collection.",
     o.ready_at && `Ready at ${when(o.ready_at)}${o.chat_id ? ", told in the test chat only" : ""}.`, o.closed_at && `Handed over at ${when(o.closed_at)}.`].filter(Boolean).join(" ");
   $("#panel-facts").replaceChildren(...[
     rows(bwRow(o.bw_count, o.bw_count * o.bw_price), colourRow(o.colour_count, o.colour_count * o.colour_price),
-      (o.copies > 1 || o.two_sided) && ["Copies", copyWords(o.copies, o.two_sided)], ["Total", money(o.total), "total"]),
+      (o.copies > 1 || o.two_sided) && ["Copies", copyWords(o.copies, o.two_sided)], o.paper && ["Paper", o.paper], ["Total", money(o.total), "total"]),
     stateLine(o),
     o.state === "waiting" && h("p", { textContent: o.pay_by === "upi" ? `Check that ${money(o.total)} has arrived in your UPI app before you print.` : o.pay_by === "counter" ? `Take ${money(o.total)} at the counter before you print.` : `Take ${money(o.total)}, or check that it has arrived in your UPI app, before you print.` }),
     facts && h("p", { className: "soft", textContent: facts }),
@@ -464,7 +485,30 @@ const choices = () => {
   return {
     fileId: file.id, customer: f.customer.value, phone: f.phone.value, pages: f.pages.value, colourPages: f.colourPages.value,
     copies: Number(f.copies.value), twoSided: f.twoSided.checked, trusted: f.trusted.checked,
+    ...(f.paper.value === "own" ? { otherPaper: ownPaper } : f.paper.value && { paperId: Number(f.paper.value) }),
   };
+};
+
+let ownPaper = null; // typed for this order only
+let paperWas = ""; // to go back to when "Other paper" is closed
+/** Keeps the chosen paper, also when the shop has removed it: the server then says so. It never changes by itself. */
+function fillPapers(chosen = orderForm.elements.paper.value) {
+  const select = orderForm.elements.paper, papers = data?.papers ?? [], gone = papers.find((p) => String(p.id) === chosen);
+  const known = !chosen || chosen === "own" || gone?.available;
+  select.replaceChildren(...[["", "Normal A4"], ...papers.filter((p) => p.available).map((p) => [p.id, p.words]),
+    !known && [chosen, `${gone?.words ?? "Paper"} (not available now)`], ownPaper && ["own", `${ownPaper.name}, ${ownPaper.size}`], ["new", "Other paper…"]]
+    .filter(Boolean).map(([value, textContent]) => h("option", { value, textContent })));
+  select.value = paperWas = chosen;
+}
+orderForm.elements.paper.onchange = (event) => {
+  if (event.target.value !== "new") { paperWas = event.target.value; return; }
+  event.target.value = paperWas; // until the other paper is typed
+  updateQuote();
+  openPaper(null, { title: "Other paper, for this order only", save: "Use this paper", own: true, values: ownPaper ?? { size: "A4" } }, async (paper) => {
+    ownPaper = paper;
+    fillPapers("own");
+    updateQuote();
+  });
 };
 const orderError = (text) => { orderForm.querySelector(".error").textContent = text; };
 function fileStatus(title, text) {
@@ -480,13 +524,13 @@ function clearOrder() {
   uploadNumber++;
   quoteNumber++;
   $("#previews").replaceChildren();
-  $("#choices").disabled = $("#save-order").disabled = true;
+  $("#choices").disabled = $("#save-order").disabled = $("#paid-order").disabled = true;
   $("#quote").textContent = $("#quote-total").textContent = "";
   orderError("");
   fileStatus(...chooseFile);
 }
 /** What is typed stays when another page is opened, until it is saved or closed. */
-function leaveOrder() { orderForm.reset(); clearOrder(); location.hash = "orders"; }
+function leaveOrder() { orderForm.reset(); ownPaper = null; fillPapers(""); clearOrder(); location.hash = "orders"; }
 $("#close-order").onclick = leaveOrder;
 clearOrder();
 
@@ -541,32 +585,92 @@ async function updateQuote() {
     if (mine !== quoteNumber) return;
     orderError("");
     $("#quote-total").textContent = money(q.total);
+    quoted = q.total;
+    // A trusted student's order prints now anyway, so there is only one button.
+    $("#paid-order").hidden = q.printsNow;
+    $("#save-order").textContent = q.printsNow ? "Print now, pay later" : "Add order";
+    $("#save-order").className = q.printsNow ? "main" : "";
     const { copies } = choices();
     $("#quote").replaceChildren(`${[q.bwCount && `${q.bwCount / copies} black and white`, q.colourCount && `${q.colourCount / copies} colour`].filter(Boolean).join(", ")}. ${count(copies, "copy", "copies")}.`,
       h("span", { textContent: q.printsNow ? "Prints now, pays at collection." : q.trusted ? `Above the ${money(data.settings.trusted_limit)} limit, so it must be paid first.` : "Prints after payment." }));
-    $("#save-order").disabled = false;
+    $("#save-order").disabled = $("#paid-order").disabled = false;
   } catch (problem) {
     if (mine !== quoteNumber) return;
     $("#quote").textContent = $("#quote-total").textContent = "";
     orderError(problem.message);
-    $("#save-order").disabled = true;
+    $("#save-order").disabled = $("#paid-order").disabled = true;
   }
 }
 $("#choices").oninput = updateQuote;
 
-orderForm.onsubmit = async (event) => {
-  event.preventDefault();
-  if (!file || $("#save-order").disabled) return;
-  $("#save-order").disabled = true;
+let quoted = null; // the price on the screen
+async function addOrder(paid) {
+  if (!file || $("#save-order").disabled || !orderForm.reportValidity()) return;
+  $("#save-order").disabled = $("#paid-order").disabled = true;
   try {
-    const order = await api("POST", "/api/orders", choices());
+    const order = await api("POST", "/api/orders", { ...choices(), ...(paid && { paid: true, total: quoted }) });
     leaveOrder();
-    toast(`Added: order ${order.id} for ${order.customer}, ${money(order.total)}`);
-    refresh();
+    await refresh();
+    const now = data.orders.find((o) => o.id === order.id) ?? order;
+    toast(now.state === "waiting" ? `Added: order ${order.id}${order.customer && ` for ${order.customer}`}, ${money(order.total)}` : printing(paid ? "Paid and printing" : "Printing", paid ? "Paid" : "Added")(now));
   } catch (error) {
+    if (error.status) await updateQuote(); // the price or the paper may have changed
+    else $("#save-order").disabled = $("#paid-order").disabled = false; // no answer: the same button can be pressed again
     orderError(error.message);
-    $("#save-order").disabled = false;
   }
+}
+/* The Enter key only adds the order. Taking money needs a press on its own button. */
+orderForm.onsubmit = (event) => { event.preventDefault(); addOrder(false); };
+$("#paid-order").onclick = () => addOrder(true);
+
+/* A file can be dropped anywhere on these two pages. Without this, the browser would leave the dashboard to show it. */
+const filePickers = "#chat-file, #set-qr";
+addEventListener("dragover", (event) => { if (event.dataTransfer.types.includes("Files") && !event.target.closest?.(filePickers)) event.preventDefault(); });
+addEventListener("drop", (event) => {
+  if (!event.dataTransfer.files.length || event.target.closest?.(filePickers)) return;
+  event.preventDefault();
+  if (!["add", "orders"].includes(view) || $("dialog[open]")) return;
+  const one = new DataTransfer();
+  one.items.add(event.dataTransfer.files[0]);
+  $("#file").files = one.files;
+  location.hash = "add";
+  $("#file").dispatchEvent(new Event("change"));
+});
+
+// ---- One paper: for the shop, or for one order ----
+
+const paperDialog = $("#paper-dialog"), paperForm = $("#paper-dialog form");
+let savePaper = null, paperId = null;
+/** With own, it is only for one order: one price, and no rules for the printer. */
+function openPaper(id, { title, save, own = false, values }, run) {
+  const f = paperForm.elements;
+  $("#paper-title").textContent = title;
+  $("#paper-save").textContent = save;
+  $("#paper-remove").hidden = id === null;
+  for (const [part, shown] of [["#paper-prices", !own], ["#paper-rules", !own], ["#paper-one-price", own]]) {
+    $(part).hidden = !shown;
+    for (const input of $(part).querySelectorAll("input, select")) input.disabled = !shown;
+  }
+  f.name.value = values.name ?? "";
+  f.size.value = values.size ?? "A4";
+  for (const price of ["bwPrice", "colourPrice", "price"]) f[price].value = values[price] ?? "";
+  f.colourPrinter.value = values.colourPrinter ? "1" : "";
+  f.twoSided.checked = !!values.twoSided;
+  f.available.checked = values.available ?? true;
+  paperForm.querySelector(".error").textContent = "";
+  [savePaper, paperId] = [run, id];
+  paperDialog.showModal();
+  (f.name.value ? own ? f.price : f.bwPrice : f.name).focus();
+}
+async function paperAction(work) {
+  try { await work(); paperDialog.close(); } catch (error) { paperForm.querySelector(".error").textContent = error.message; }
+}
+paperForm.onsubmit = (event) => {
+  event.preventDefault();
+  const f = paperForm.elements, number = (input) => (input.value === "" ? null : Number(input.value));
+  paperAction(() => savePaper(f.price.disabled
+    ? { name: f.name.value, size: f.size.value, bwPrice: number(f.bwPrice), colourPrice: number(f.colourPrice), colourPrinter: !!f.colourPrinter.value, twoSided: f.twoSided.checked, available: f.available.checked }
+    : { name: f.name.value.trim(), size: f.size.value, price: number(f.price) }));
 };
 
 // ---- Student messages ----
@@ -623,7 +727,7 @@ function showChoice(c) {
   box.replaceChildren(...[
     pages,
     open > 0 && h("p", { className: "soft", textContent: "Colour or black and white is not chosen yet." }),
-    c.price && rows(colourRow(c.price.colourCount, c.price.colour), bwRow(c.price.bwCount, c.price.bw), [copyWords(c.copies, c.twoSided), money(c.price.total), "total"]),
+    c.price && rows(colourRow(c.price.colourCount, c.price.colour), bwRow(c.price.bwCount, c.price.bw), [copyWords(c.copies, c.twoSided), money(c.price.total), "total"], c.paper && ["Paper", c.paper]),
     h("p", { className: "soft", textContent: "Nothing prints until the student confirms and the order is paid. Students you trust can print first and pay at the counter, up to your limit." }),
   ].filter(Boolean));
 }
@@ -836,7 +940,37 @@ function printerHints() {
     $(hint).textContent = p ? `Windows says: colour ${p.colour}, both sides ${p.twoSided}. This can be wrong, so check with a real print.` : "";
   }
 }
+const paperValues = (p) => ({ name: p.name, size: p.size, bwPrice: p.bw_price / 100, colourPrice: p.colour_price / 100, colourPrinter: !!p.colour_printer, twoSided: !!p.two_sided, available: !!p.available });
+/** Only names and sizes. The shopkeeper types the prices. */
+const starters = [{ name: "A3", size: "A3" }, { name: "Glossy photo paper", size: "A4" }, { name: "Bond paper", size: "A4" }, { name: "Thick card", size: "A4" }];
+function drawPapers() {
+  const { papers } = data;
+  sync($("#papers"), papers, (p) => {
+    const available = h("input", { type: "checkbox", checked: !!p.available, onchange: async () => {
+      try { await api("PUT", `/api/papers/${p.id}`, { ...paperValues(p), available: available.checked }); toast(`${p.name} is ${available.checked ? "available" : "not available"} now`); }
+      catch (error) { available.checked = !available.checked; toast(error.message); }
+      refresh();
+    } });
+    const edit = button("Edit", () => openPaper(p.id, { title: p.name, save: "Save paper", values: paperValues(p) }, async (values) => { await api("PUT", `/api/papers/${p.id}`, values); await refresh(); }));
+    edit.setAttribute("aria-label", `Edit ${p.name}`);
+    return h("li", {}, h("div", {}, h("strong", { textContent: p.words }),
+      h("p", { className: "soft", textContent: [`${money(p.bw_price)} black and white, ${money(p.colour_price)} colour`, p.colour_printer && "colour printer only", !p.two_sided && "one side only"].filter(Boolean).join(", ") })),
+    h("label", { className: "check" }, available, h("span", { textContent: "Available now" })), edit);
+  });
+  const add = (values) => openPaper(null, { title: "Add a paper", save: "Add paper", values }, async (typed) => { await api("POST", "/api/papers", typed); await refresh(); });
+  const full = papers.length >= 8, left = starters.filter((one) => !papers.some((p) => p.name.toLowerCase() === one.name.toLowerCase()));
+  $("#paper-add-title").textContent = full ? "You have 8 papers. Remove one to add another." : "Add a paper";
+  const key = JSON.stringify([full, left]);
+  if ($("#paper-add").key === key) return;
+  $("#paper-add").key = key;
+  $("#paper-add").replaceChildren(...(full ? [] : [...left.map((one) => button(one.name, () => add(one))), button("Another paper", () => add({}))]));
+}
+$("#paper-remove").onclick = () => {
+  const name = $("#paper-title").textContent;
+  paperAction(async () => { await api("DELETE", `/api/papers/${paperId}`); await refresh(); toast(`Removed: ${name}. Orders that use it do not change.`); });
+};
 settingsForm.oninput = (event) => {
+  if (event.target.closest("#set-papers")) return; // these are saved at once
   if (event.target.name === "theme") return theme.set(event.target.value); // not a shop setting
   if (event.target.id === "qr-file") $("#qr-picked").textContent = event.target.files[0] ? `${event.target.files[0].name}. Press “Save settings” to use it.` : "";
   setChanged(true);
@@ -894,6 +1028,7 @@ function route() {
   if (view !== before && narrow.matches) scrollTo(0, 0);
   if (openId !== null && ["orders", "today"].includes(view) && view !== openView) closePanel();
   if (view === "add") (file ? orderForm.elements.customer : $("#file")).focus({ preventScroll: true });
+  if (before === "add" && view === "orders") $("#add").focus({ preventScroll: true }); // ready for the next customer
   if (view === "settings" && !changed) fillSettings();
   if (view === "settings" && part) {
     const group = $(`#set-${part}`);
