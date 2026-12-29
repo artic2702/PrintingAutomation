@@ -8,7 +8,7 @@ import { detectKind } from "./filetypes.ts";
 import { readBody, send, sendError, sendJson } from "./http.ts";
 import { formatPages, parsePages } from "./pages.ts";
 import { Shop } from "./shop.ts";
-import { answer, openChat, orderReady, startChat } from "./chat/chat.ts";
+import { answer, openChat, orderReady, previewAnswers, startChat } from "./chat/chat.ts";
 
 const port = Number(process.env.PORT ?? 8090);
 const dataDir = process.env.DATA_DIR ?? "/data";
@@ -68,6 +68,8 @@ const statics: Record<string, [string, string]> = {
   "/theme.js": ["theme.js", "text/javascript; charset=utf-8"],
   "/icon.svg": ["icon.svg", "image/svg+xml"],
   "/style.css": ["style.css", "text/css; charset=utf-8"],
+  "/fonts/public-sans-latin.woff2": ["fonts/public-sans-latin.woff2", "font/woff2"],
+  "/fonts/public-sans-latin-ext.woff2": ["fonts/public-sans-latin-ext.woff2", "font/woff2"],
 };
 
 async function handle(req: IncomingMessage, res: ServerResponse) {
@@ -166,6 +168,7 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     shop.saveSettings(await readJson(req));
     return sendJson(res, 200, { ok: true });
   }
+  if (route === "POST /api/settings/preview") return sendJson(res, 200, previewAnswers(shop.readSettings(await readJson(req))));
   if (route === "PUT /api/qr") {
     const data = await readBody(req, maxQr);
     const type = data.subarray(0, 4).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47])) ? "image/png"

@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { openDatabase } from "../src/db.ts";
 import { detectKind } from "../src/filetypes.ts";
 import { formatPages, parsePages } from "../src/pages.ts";
+import { previewAnswers } from "../src/chat/chat.ts";
 import { Shop } from "../src/shop.ts";
 
 const settings = {
@@ -213,4 +214,16 @@ test("file types are checked by content", () => {
   const zip = (names: string) => Buffer.concat([Buffer.from([0x50, 0x4b, 3, 4]), Buffer.from(names)]);
   assert.equal(detectKind("a.docx", zip("word/document.xml")), "docx");
   assert.throws(() => detectKind("a.docx", zip("word/document.xml word/vbaProject.bin")), /macros/);
+});
+
+test("the settings page shows the answers for what is typed, and saves nothing", () => {
+  const { shop } = setup();
+  const typed = shop.readSettings({ ...settings, bwPrice: 3.5, hours: " 9 am to 7 pm " });
+  assert.deepEqual(previewAnswers(typed), [
+    { question: "rate kya hai", answer: "Black and white: ₹3.50 per page. Colour: ₹10 per page." },
+    { question: "when do you close?", answer: "Opening hours: 9 am to 7 pm" },
+  ]);
+  assert.match(previewAnswers(shop.settings())[1]!.answer ?? "", /ask at the counter/);
+  assert.equal(shop.settings().bw_price, 200);
+  assert.throws(() => shop.readSettings({ ...settings, bwPrice: "" }));
 });

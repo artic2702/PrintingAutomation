@@ -63,16 +63,25 @@ export class Shop {
     return this.db.prepare("SELECT * FROM shops WHERE id = ?").get(this.id) as ShopRow;
   }
 
-  saveSettings(input: Input) {
+  /** Checks typed settings, without saving them. */
+  readSettings(input: Input) {
     const name = text(input, "name", "The shop name", 80);
     if (!name) throw new UserError("Enter the shop name");
+    return {
+      name, bw_price: rupees(input, "bwPrice", "The black-and-white price"), colour_price: rupees(input, "colourPrice", "The colour price"),
+      trusted_limit: rupees(input, "trustedLimit", "The trusted limit"),
+      bw_printer: text(input, "bwPrinter", "The printer name", 260), bw_two_sided: input.bwTwoSided === true ? 1 : 0,
+      colour_printer: text(input, "colourPrinter", "The printer name", 260), colour_two_sided: input.colourTwoSided === true ? 1 : 0,
+      phone: phoneNumber(input), hours: text(input, "hours", "The opening hours", 80).replace(/\s+/g, " "),
+      address: text(input, "address", "The address", 160).replace(/\s+/g, " "),
+    };
+  }
+
+  saveSettings(input: Input) {
+    const s = this.readSettings(input);
     this.db.prepare(`UPDATE shops SET name = ?, bw_price = ?, colour_price = ?, trusted_limit = ?,
       bw_printer = ?, bw_two_sided = ?, colour_printer = ?, colour_two_sided = ?, phone = ?, hours = ?, address = ? WHERE id = ?`).run(
-      name, rupees(input, "bwPrice", "The black-and-white price"), rupees(input, "colourPrice", "The colour price"),
-      rupees(input, "trustedLimit", "The trusted limit"),
-      text(input, "bwPrinter", "The printer name", 260), input.bwTwoSided === true ? 1 : 0,
-      text(input, "colourPrinter", "The printer name", 260), input.colourTwoSided === true ? 1 : 0,
-      phoneNumber(input), text(input, "hours", "The opening hours", 80).replace(/\s+/g, " "), text(input, "address", "The address", 160).replace(/\s+/g, " "), this.id);
+      s.name, s.bw_price, s.colour_price, s.trusted_limit, s.bw_printer, s.bw_two_sided, s.colour_printer, s.colour_two_sided, s.phone, s.hours, s.address, this.id);
   }
 
   setQrType(type: string) {

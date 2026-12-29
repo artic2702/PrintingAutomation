@@ -7,7 +7,7 @@
 import { randomUUID } from "node:crypto";
 import { UserError } from "../errors.ts";
 import { formatPages, parsePages } from "../pages.ts";
-import type { ChatRow, FileRow, OrderRow, Shop, WaitingChat } from "../shop.ts";
+import type { ChatRow, FileRow, OrderRow, Shop, ShopRow, WaitingChat } from "../shop.ts";
 import { findQuestions } from "./questions.ts";
 import { namePages, readMessage, type Known, type Mode, type Reading } from "./read.ts";
 
@@ -15,7 +15,7 @@ export type Button = { id: string; title: string };
 export type Row = Button & { description: string };
 /** What the shop understood so far, for a screen that can show it. The counts and prices are for all copies. */
 export type Choice = {
-  file: string; pageCount: number; colour: string; bw: string;
+  file: string; fileId: string; pageCount: number; colour: string; bw: string;
   /** Pages that still need colour or black and white. */
   open: string;
   copies: number; twoSided: boolean;
@@ -90,7 +90,7 @@ function askFile(shop: Shop, text: string): Reply {
 }
 
 /** Keeps the messages, so the chat can be opened again. A reply that is too long for WhatsApp becomes two. */
-function record(shop: Shop, chatId: string, student: { text: string; file?: string }, reply: Reply): { replies: Reply[]; ids: number[] } {
+function record(shop: Shop, chatId: string, student: { text: string; file?: string; tapped?: true }, reply: Reply): { replies: Reply[]; ids: number[] } {
   const lines = reply.text.split("\n"), first: string[] = [];
   while (lines.join("\n").length > maxText) first.push(lines.shift()!);
   const replies = [...(first.length ? [plain(first.join("\n"))] : []), { ...reply, text: lines.join("\n") }];
@@ -100,20 +100,26 @@ function record(shop: Shop, chatId: string, student: { text: string; file?: stri
 
 // ---- Questions, and messages that are not about printing ----
 
-const askShop = (shop: Shop) => { const { phone } = shop.settings(); return phone ? `please call the shop: ${phone}.` : "please ask at the counter."; };
-const offTopic = (shop: Shop) => `I can only take print orders here. For anything else, ${askShop(shop)}`;
+type Details = Pick<ShopRow, "bw_price" | "colour_price" | "phone" | "hours" | "address">;
+const askShop = ({ phone }: Details) => (phone ? `please call the shop: ${phone}.` : "please ask at the counter.");
+const offTopic = (shop: Shop) => `I can only take print orders here. For anything else, ${askShop(shop.settings())}`;
 
 /** Null if the text has no question that we know. Status is what to say about this student's own order. */
 function answerQuestions(shop: Shop, text: string, status: string): string | null {
+  return answersFor(shop.settings(), text, status);
+}
+function answersFor(s: Details, text: string, status: string): string | null {
   const topics = findQuestions(text);
   if (!topics.length) return null;
-  const s = shop.settings();
-  const detail = (name: string, value: string) => (value ? `${upper(name)}: ${value}` : `I do not have the ${name}, so ${askShop(shop)}`);
+  const detail = (name: string, value: string) => (value ? `${upper(name)}: ${value}` : `I do not have the ${name}, so ${askShop(s)}`);
   return topics.map((topic) => ({
     status, prices: `Black and white: ${rupees(s.bw_price)} per page. Colour: ${rupees(s.colour_price)} per page.`,
     hours: detail("opening hours", s.hours), address: detail("shop's address", s.address),
   })[topic]).filter(Boolean).join("\n");
 }
+
+/** What students would read with these settings, for the settings page. */
+export const previewAnswers = (details: Details) => ["rate kya hai", "when do you close?"].map((question) => ({ question, answer: answersFor(details, question, "") }));
 
 /** True for "yes", "all colour" or "page 99": the student should tap. */
 function isAboutPrinting(text: string, pageCount: number): boolean {
@@ -187,7 +193,7 @@ export function answer(shop: Shop, id: string, input: Record<string, unknown>): 
   const offered = shop.messages(id).flatMap(({ sender, body }) => (sender === "shop" ? [...(body as Reply).buttons, ...((body as Reply).list?.rows ?? [])] : []));
   if (typeof input.button === "string") {
     const title = offered.find((button) => button.id === input.button)?.title ?? "An old button";
-    return record(shop, id, { text: title }, chat.tapped(input.button));
+    return record(shop, id, { text: title, tapped: true }, chat.tapped(input.button));
   }
   const isTitle = offered.some((button) => button.title.toLowerCase() === text.trim().toLowerCase());
   return record(shop, id, { text }, chat.typed(text, isTitle));
@@ -551,7 +557,7 @@ class Chat {
     const { pages, colour: picked } = s;
     const list = (some: number[]) => (some.length ? formatPages(some) : "");
     const shown = {
-      file: this.file.name, pageCount: this.file.page_count, copies: s.copies, twoSided: s.twoSided,
+      file: this.file.name, fileId: this.file.id, pageCount: this.file.page_count, copies: s.copies, twoSided: s.twoSided,
       colour: list(picked ?? []), bw: picked ? list(pages.filter((page) => !picked.includes(page))) : "", open: picked ? "" : list(pages),
     };
     if (s.orderId !== null) { // an order keeps the price it was made with

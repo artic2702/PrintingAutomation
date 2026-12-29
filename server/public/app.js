@@ -5,7 +5,6 @@ const clock = (time) => new Date(time).toLocaleTimeString("en-GB", { hour: "2-di
 const isToday = (time) => new Date(time).toDateString() === new Date().toDateString();
 const when = (time) => `${isToday(time) ? "" : `${new Date(time).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}, `}${clock(time)}`;
 const capital = (text) => text && text[0].toUpperCase() + text.slice(1);
-const sentence = (text) => capital(text).replace(/\.?$/, ".");
 
 /** Builds an element. Text is always set as text, never as HTML. */
 function h(tag, props = {}, ...children) {
@@ -34,7 +33,7 @@ async function api(method, path, body, headers = {}) {
 }
 const upload = (file) => api("POST", "/api/files", file, { "x-file-name": encodeURIComponent(file.name), "content-type": "application/octet-stream" });
 
-// ---- Pages and sheets ----
+// ---- Pages ----
 
 function pageSet(text, max = Infinity) {
   const pages = new Set();
@@ -44,30 +43,63 @@ function pageSet(text, max = Infinity) {
   }
   return pages;
 }
-const spaced = (pages) => pages.replaceAll(",", ", ");
 
-/** One small sheet for each page, with ink on the colour ones. "open" pages are not decided yet. */
-function sheets(pages, colour, { open = "", big = false, max = 8 } = {}) {
-  const all = [...pageSet([pages, open].filter(Boolean).join(","))].sort((a, b) => a - b), ink = pageSet(colour), unknown = pageSet(open);
-  const row = h("div", { className: big ? "sheets big" : "sheets" });
-  row.setAttribute("role", "img");
-  row.setAttribute("aria-label", `${count(all.length, "page")}, ${colour ? `colour: ${spaced(colour)}` : "none in colour"}`);
-  const shown = all.length <= max + 1 ? all : all.slice(0, max); // one sheet more is shorter than "+1"
-  row.append(...shown.map((page) => h("i", { className: unknown.has(page) ? "unknown" : ink.has(page) ? "ink" : "" })));
-  if (shown.length < all.length) row.append(h("span", { textContent: `+${all.length - shown.length}` }));
-  return row;
+/* The server draws each page picture when it is asked for. Only pictures on the screen
+   are asked for, two at a time, so a long file or a full list never holds up a button. */
+const drawn = new Set(); // these come from the browser's own store
+const onScreen = new Set();
+let drawing = 0;
+const watcher = new IntersectionObserver((entries) => {
+  for (const { target, isIntersecting } of entries) { if (isIntersecting) onScreen.add(target); else onScreen.delete(target); }
+  drawNext();
+}, { rootMargin: "150px" });
+function drawNext() {
+  while (drawing < 2 && onScreen.size) {
+    const all = [...onScreen], img = all.find((one) => one.closest("#panel, #previews, #understood")) ?? all[0];
+    onScreen.delete(img);
+    watcher.unobserve(img);
+    if (!img.isConnected) continue;
+    drawing++;
+    const end = () => { drawing--; drawNext(); };
+    img.onload = () => { drawn.add(img.from); end(); };
+    img.onerror = () => { end(); if (img.tries-- > 0) setTimeout(() => watcher.observe(img), 4000); };
+    img.src = img.from;
+  }
 }
+const pageUrl = (fileId, page) => `/api/files/${fileId}/pages/${page}`;
+function picture(fileId, page, isInk) {
+  const img = h("img", { className: isInk ? "sheet" : "sheet bw", alt: "", from: pageUrl(fileId, page), tries: 2 });
+  if (drawn.has(img.from)) img.src = img.from; else watcher.observe(img);
+  return img;
+}
+/** The first pages of an order, as small pictures. */
+function sheets(o, max) {
+  if (o.file_deleted) return null;
+  const ink = pageSet(o.colour_pages);
+  return h("div", { className: "sheets" }, ...[...pageSet(o.pages)].slice(0, max).map((page) => picture(o.file_id, page, ink.has(page))));
+}
+/** Every page with its number. A click shows it larger. */
+function figures(fileId, pages, colour) {
+  const ink = pageSet(colour);
+  return h("div", { className: "figures" }, ...[...pages].sort((a, b) => a - b).map((page) => {
+    const isInk = ink.has(page), words = `Page ${page}, ${isInk ? "colour" : "black and white"}`;
+    const figure = h("button", { type: "button", className: isInk ? "figure ink" : "figure", title: "See it larger", onclick: () => showPage(words, pageUrl(fileId, page), isInk) },
+      picture(fileId, page, isInk), isInk ? `${page}, colour` : String(page));
+    figure.setAttribute("aria-label", words);
+    return figure;
+  }));
+}
+const copyWords = (copies, twoSided) => [copies === 1 ? "One copy" : `${copies} copies`, twoSided && "both sides"].filter(Boolean).join(", ");
 function pageWords(o) {
   const pages = pageSet(o.pages).size, colour = pageSet(o.colour_pages).size;
-  return [`${count(pages, "page")}${colour === pages ? " in colour" : ""}`, colour > 0 && colour < pages && `${colour} in colour`,
+  return [colour === pages ? count(pages, "colour page") : count(pages, "page"), colour > 0 && colour < pages && `${colour} in colour`,
     o.copies > 1 && `${o.copies} copies`, o.two_sided && "both sides"].filter(Boolean).join(", ");
 }
 /** Lines with a label on the left and a value on the right. */
-const rows = (...list) => h("dl", { className: "rows" }, ...list.filter((row) => row && row[1]).map(([label, value, className = ""]) =>
+const rows = (...list) => h("dl", { className: "rows" }, ...list.filter(Boolean).map(([label, value, className = ""]) =>
   h("div", { className }, h("dt", { textContent: label }), h("dd", { textContent: value }))));
-const bwRow = (n, price) => n > 0 && [count(n, "black-and-white page"), money(price)];
+const bwRow = (n, price) => n > 0 && [count(n, "black and white page"), money(price)];
 const colourRow = (n, price) => n > 0 && [count(n, "colour page"), money(price)];
-const copiesRow = (copies, twoSided) => ["Copies", `${copies}, ${twoSided ? "both sides" : "one side"}`];
 
 // ---- State ----
 
@@ -75,15 +107,16 @@ let data = null;
 let lastText = "";
 let offline = "";
 let openId = null; // the order at the side
-let showCompleted = false;
-let shownLane = "waiting";
+let openView = "orders"; // the page it was opened on
 const busy = new Set();
+const sum = (orders) => orders.reduce((total, o) => total + o.total, 0);
+const unpaid = (orders) => orders.filter((o) => !o.paid_at);
 
 const toCheck = (o) => o.state === "ready" && !o.ready_at; // printed, but nobody has looked at the paper yet
 const lanes = [
-  { key: "waiting", title: "Waiting for payment", has: (o) => o.state === "waiting", empty: "No one is waiting to pay. Press “Add an order” when a student brings a file." },
-  { key: "printing", title: "Printing and checking", has: (o) => ["hold", "printing"].includes(o.state) || toCheck(o), empty: "Nothing to print or check. Orders come here when you mark them paid." },
-  { key: "ready", title: "Ready to collect", has: (o) => o.state === "ready" && !toCheck(o), empty: "Nothing to collect. Orders come here when you have checked the prints and press “Ready”." },
+  { key: "waiting", title: "Take payment", has: (o) => o.state === "waiting", money: (list) => money(sum(list)), empty: "No one is waiting to pay. Press “Add an order” when a student brings a file." },
+  { key: "printing", title: "Print and check", has: (o) => ["hold", "printing"].includes(o.state) || toCheck(o), money: () => "", empty: "Nothing to print or check. Orders come here when you mark them paid." },
+  { key: "ready", title: "Hand over", has: (o) => o.state === "ready" && !toCheck(o), money: (list) => unpaid(list).length && `${money(sum(unpaid(list)))} to take`, empty: "Nothing to hand over. Orders come here when you have checked the prints and press “Ready”." },
 ];
 
 async function refresh() {
@@ -143,53 +176,50 @@ function sync(list, items, build) {
 
 // ---- Orders ----
 
-const searchText = () => $("#search").value.trim().toLowerCase();
 const matches = (o, text) => !text || [`#${o.id}`, `order ${o.id}`, o.customer, o.phone, o.file_name].some((v) => v.toLowerCase().includes(text));
+const typed = (selector) => $(selector).value.trim().toLowerCase();
 
 for (const lane of lanes) {
-  lane.count = h("span");
-  lane.list = h("div", { className: "lane-list", tabIndex: -1 });
+  lane.about = h("p");
+  lane.list = h("div", { className: "lane-list" });
   lane.none = h("p", { className: "empty" });
-  lane.tab = h("button", { type: "button", onclick: () => { shownLane = lane.key; showLane(); } }, lane.title, h("span"));
-  lane.section = h("section", { className: `lane ${lane.key}` }, h("h2", {}, h("i"), lane.title, lane.count), lane.list);
+  lane.section = h("section", { className: "lane" }, h("div", { className: "lane-head" }, h("h2", { textContent: lane.title }), lane.about), lane.list);
   lane.section.setAttribute("aria-label", lane.title);
 }
 $("#lanes").append(...lanes.map((lane) => lane.section));
-$("#lane-tabs").append(...lanes.map((lane) => lane.tab));
-function showLane() {
-  for (const lane of lanes) {
-    lane.section.classList.toggle("shown", lane.key === shownLane);
-    lane.tab.setAttribute("aria-pressed", lane.key === shownLane);
-  }
-}
-showLane();
 lanes[0].list.append(h("p", { className: "empty", textContent: "Loading orders…" }));
+
+function showName(name) {
+  document.title = name;
+  $("#shop-name").textContent = name;
+  $("#shop-name").className = name.length > 44 ? "longer" : name.length > 24 || name.split(/\s+/).some((word) => word.length > 11) ? "long" : "";
+}
 
 let earlier = null; // where each order was, to show which one has just moved
 function draw() {
   const { orders, today, settings, agent } = data;
-  document.title = $("#shop-name").textContent = settings.name;
+  showName(settings.name || "My print shop");
   $("#numbers").replaceChildren(...[
-    [money(today.received), "received today"], [today.orders, "orders today"], [money(today.unpaid), "not paid yet"], [today.printed, "pages printed"],
+    [money(today.received), "received today"], [money(today.unpaid), "not paid yet"], [today.orders, "orders today"], [today.printed, "pages printed"],
   ].map(([value, label]) => h("div", {}, h("dt", { textContent: label }), h("dd", { textContent: value }))));
   $("#printer-state").replaceChildren(
-    h("div", { className: agent.connected ? "" : "off" }, icon(agent.connected ? "i-printer" : "i-warning"), agent.connected ? "Printing is connected" : "Printing is not connected"),
-    agent.testMode ? h("p", { textContent: "Test mode: finished pages are saved to a folder. No paper is used." }) : "");
+    agent.connected ? h("div", { textContent: "Printing is connected" }) : h("div", { className: "off" }, icon("i-warning"), "Printing is not connected"),
+    agent.testMode ? h("p", { textContent: "Test mode: prints go to a folder. No paper is used." }) : "");
 
-  const text = searchText(), now = new Map();
+  const text = typed("#search"), now = new Map();
   for (const lane of lanes) {
     const all = orders.filter(lane.has);
     // Problems come first, then prints to check, and then the oldest.
     const list = all.filter((o) => matches(o, text)).sort((a, b) => (b.state === "hold") - (a.state === "hold") || toCheck(b) - toCheck(a) || a.id - b.id);
     for (const o of all) now.set(o.id, lane.key);
-    lane.count.textContent = lane.tab.lastChild.textContent = text ? `${list.length} of ${all.length}` : all.length;
+    lane.about.textContent = !all.length ? "No orders" : text ? `${list.length} of ${count(all.length, "order")}` : [count(all.length, "order"), lane.money(all)].filter(Boolean).join(", ");
     lane.none.remove();
     sync(lane.list, list, card);
     if (!list.length) { lane.none.textContent = text && all.length ? "No order here matches your search." : lane.empty; lane.list.append(lane.none); }
     if (earlier) for (const element of lane.list.children) if (element.key && earlier.get(element.key) !== lane.key) element.classList.add("moved");
   }
   earlier = now;
-  drawCompleted();
+  drawToday();
   drawPanel();
   markOpen();
   drawSetup();
@@ -198,7 +228,7 @@ function draw() {
 
 /** What can be done with an order: one main action, and the others. */
 function actions(o) {
-  const cancel = { label: "Cancel", run: () => askFirst(`Cancel order ${o.id}?`, `${o.customer}, ${o.file_name}.${o.paid_at ? ` ${money(o.total)} was paid. Give it back to the student.` : ""}`, "Cancel order", () => act(o, "cancel", {}, `Cancelled: order ${o.id}`)) };
+  const cancel = { label: "Cancel order", run: () => askFirst(`Cancel order ${o.id}?`, `${o.customer}, ${o.file_name}.${o.paid_at ? ` ${money(o.total)} was paid. Give it back to the student.` : ""}`, "Cancel order", () => act(o, "cancel", {}, `Cancelled: order ${o.id}`)) };
   const again = { label: "Print again", run: () => askFirst(`Print order ${o.id} again?`, "It uses paper again.", "Print again", () => act(o, "print-again", {}, `Printing again: order ${o.id}`), false) };
   const paid = { label: "Mark paid and print", run: () => act(o, "paid", {}, data.agent.connected ? `Paid and printing: ${o.customer}, order ${o.id}` : `Paid: order ${o.id}. It prints when the print program is running.`) };
   const qr = data.settings.qr_type && { label: "Show QR", run: () => showQr(o, paid) };
@@ -210,8 +240,8 @@ function actions(o) {
     printing: { others: [chat, !o.at_printer && cancel] },
     hold: { main: { label: "Print again", run: () => act(o, "print-again", {}, `Printing again: order ${o.id}`) }, others: [chat, cancel] },
     ready: toCheck(o) ? { main: ready, others: [again, chat] } : {
-      main: o.paid_at ? { label: "Handed over", run: () => act(o, "handed-over", {}, `Handed over: order ${o.id}`) }
-        : { label: `${money(o.total)} paid and handed over`, run: () => act(o, "handed-over", { paid: true }, `Paid and handed over: order ${o.id}`) },
+      main: o.paid_at ? { label: "Hand over", run: () => act(o, "handed-over", {}, `Handed over: order ${o.id}`) }
+        : { label: `${money(o.total)} paid, hand over`, run: () => act(o, "handed-over", { paid: true }, `Paid and handed over: order ${o.id}`) },
       others: [again, chat],
     },
     completed: { others: [chat] },
@@ -231,31 +261,33 @@ async function act(o, action, body, done) {
 
 /** What the shop should know about this order now, or null. */
 function stateLine(o) {
-  if (o.state === "hold") return h("p", { className: "state held", textContent: `On hold. ${sentence(o.problem)}` });
+  if (o.state === "hold") return h("p", { className: "state held", textContent: capital(o.problem).replace(/\.$/, "") });
   // An order with any colour page is printed on the colour printer.
   if (o.state === "printing") return h("p", { className: "state now", textContent: o.at_printer ? `Printing on the ${o.colour_pages ? "colour" : "black-and-white"} printer` : "Waiting for the printer" });
-  if (toCheck(o)) return h("p", { className: "state now", textContent: "Printed. Check the paper" });
-  if (o.state === "ready" && (o.chat_id || !o.paid_at)) {
-    return h("p", { className: "state", textContent: [!o.paid_at && "Not paid yet", o.chat_id && "Student told in the test chat only"].filter(Boolean).join(". ") });
-  }
+  if (toCheck(o)) return h("p", { className: "state now", textContent: `Printed. Check the paper${o.paid_at ? "" : ". Not paid yet"}` });
+  if (o.state === "ready" && !o.paid_at) return h("p", { className: "state", textContent: "Not paid yet" });
   return null;
 }
 function placed(o) {
-  const pay = o.state === "waiting" ? { upi: "UPI", counter: "at the counter" }[o.pay_by] : o.paid_at ? "paid" : o.trusted ? "trusted" : "";
-  return `Order ${o.id} ${isToday(o.created_at) ? "at" : "on"} ${when(o.created_at)}${pay ? `, ${pay}` : ""}`;
+  const pay = o.paid_at ? "paid" : o.trusted && o.state !== "waiting" ? "trusted student" : { upi: "paying by UPI", counter: "paying at the counter" }[o.pay_by];
+  return [`Order ${o.id}`, when(o.created_at), pay].filter(Boolean).join(", ");
 }
 const fileName = (o) => (o.file_deleted ? "File deleted" : o.file_name);
+/** The name opens the order at the side. */
+function nameButton(o) {
+  const name = button(o.customer, () => openPanel(o.id), "name");
+  name.setAttribute("aria-expanded", o.id === openId);
+  return name;
+}
+const pagesAndFile = (o) => h("div", {}, h("p", { textContent: pageWords(o) }), h("p", { className: "soft clip", textContent: fileName(o), title: fileName(o) }));
 
 function card(o) {
-  const { main, others } = actions(o), more = others.filter(Boolean);
-  const moreButton = more.length > 0 && h("button", { type: "button", className: main ? "icon" : "icon alone", title: "More actions", onclick: (event) => showMenu(event.currentTarget, more) }, icon("i-more"));
-  if (moreButton) moreButton.setAttribute("aria-label", `More actions for order ${o.id}`);
+  const { main } = actions(o);
   return h("article", { className: "order" },
-    h("div", { className: "who" }, h("button", { type: "button", className: "name", textContent: o.customer, title: o.customer, onclick: () => openPanel(o.id) }), h("strong", { textContent: money(o.total) })),
-    h("div", { className: "meta" }, h("p", { className: "cut", textContent: placed(o) }), h("p", { className: "cut", textContent: fileName(o), title: fileName(o) })),
-    h("div", { className: "pages" }, sheets(o.pages, o.colour_pages), h("span", { textContent: pageWords(o) })),
-    stateLine(o),
-    (main || moreButton) && h("div", { className: "do" }, main && button(main.label, main.run, "main"), moreButton));
+    h("div", { className: "who" }, nameButton(o), h("strong", { textContent: money(o.total) })),
+    h("p", { className: "soft", textContent: placed(o) }),
+    h("div", { className: "what" }, sheets(o, 3), pagesAndFile(o)),
+    stateLine(o), main && button(main.label, main.run, "main"));
 }
 
 const menu = $("#menu");
@@ -300,16 +332,26 @@ function showQr(o, paid) {
 // ---- One order at the side ----
 
 let panelText = "", panelPages = "";
-const openable = () => [...lanes.flatMap((lane) => [...lane.list.children]), ...document.querySelectorAll("#completed tbody tr")];
-function markOpen() { for (const element of openable()) element.classList.toggle("open", !!element.key && element.key === openId); }
+const openable = () => [...lanes.flatMap((lane) => [...lane.list.children]), ...$("#handed tbody").children].filter((element) => element.key);
+function markOpen() {
+  for (const element of openable()) {
+    element.classList.toggle("open", element.key === openId);
+    element.querySelector(".name").setAttribute("aria-expanded", element.key === openId);
+  }
+}
+const narrow = matchMedia("(max-width: 900px)"); // the order is then above the list
 
 function openPanel(id) {
+  if (id === openId) return closePanel();
   openId = id;
+  openView = view;
+  $(`#view-${view} .split`).append($("#panel"));
   panelText = "";
   drawPanel();
   markOpen();
-  $("#panel .scroll").scrollTop = 0;
-  openable().find((element) => element.key === id)?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  $("#panel").scrollTop = 0;
+  if (narrow.matches) $("#panel").scrollIntoView();
+  else openable().find((element) => element.key === id)?.scrollIntoView({ block: "nearest", inline: "nearest" });
   $("#panel-close").focus({ preventScroll: true });
 }
 function closePanel() {
@@ -318,46 +360,38 @@ function closePanel() {
   openId = null;
   $("#panel").hidden = true;
   markOpen();
-  if (inside) openable().find((element) => element.key === last)?.querySelector(".name").focus();
+  if (inside || narrow.matches) openable().find((element) => element.key === last)?.querySelector(".name").focus();
 }
 
 function drawPanel() {
   if (openId === null) return;
   const o = data.orders.find((order) => order.id === openId);
   if (!o) return closePanel(); // cancelled, or from an earlier day
-  const text = JSON.stringify([o, data.settings.qr_type]);
+  const text = JSON.stringify([o, data.settings.qr_type, data.agent.connected]);
   if (text === panelText) return;
   panelText = text;
   $("#panel").hidden = false;
-  $("#panel-head").replaceChildren(h("h2", { id: "panel-name", textContent: o.customer }), h("p", { className: "soft", textContent: `Order ${o.id} ${isToday(o.created_at) ? "at" : "on"} ${when(o.created_at)}` }));
-  const cash = o.pay_by === "counter";
+  $("#panel-head").replaceChildren(h("h2", { id: "panel-name", textContent: o.customer }), h("p", { textContent: placed(o) }), o.phone && h("p", { textContent: o.phone }));
+  const facts = [o.paid_at && `Paid at ${when(o.paid_at)}.`, o.trusted && !o.paid_at && "Trusted student, can pay at collection.",
+    o.ready_at && `Ready at ${when(o.ready_at)}${o.chat_id ? ", told in the test chat only" : ""}.`, o.closed_at && `Handed over at ${when(o.closed_at)}.`].filter(Boolean).join(" ");
   $("#panel-facts").replaceChildren(...[
-    rows(bwRow(o.bw_count, o.bw_count * o.bw_price), colourRow(o.colour_count, o.colour_count * o.colour_price), copiesRow(o.copies, o.two_sided),
-      ["Pages", spaced(o.pages)],
-      o.paid_at ? ["Paid", `at ${when(o.paid_at)}`] : ["Paying by", { upi: "UPI QR", counter: "At the counter" }[o.pay_by] ?? "Not paid yet"],
-      o.trusted && ["Student", "Trusted, can pay at collection"], ["Phone", o.phone], o.ready_at && ["Ready", `at ${when(o.ready_at)}`], o.closed_at && ["Handed over", `at ${when(o.closed_at)}`],
-      ["Total", money(o.total), "total"]),
+    rows(bwRow(o.bw_count, o.bw_count * o.bw_price), colourRow(o.colour_count, o.colour_count * o.colour_price),
+      (o.copies > 1 || o.two_sided) && ["Copies", copyWords(o.copies, o.two_sided)], ["Total", money(o.total), "total"]),
     stateLine(o),
-    o.state === "waiting" && h("p", { textContent: cash ? `Take ${money(o.total)} at the counter before you print.` : `Check that ${money(o.total)} has arrived in your UPI app before you print.` }),
+    o.state === "waiting" && h("p", { textContent: o.pay_by === "upi" ? `Check that ${money(o.total)} has arrived in your UPI app before you print.` : o.pay_by === "counter" ? `Take ${money(o.total)} at the counter before you print.` : `Take ${money(o.total)}, or check that it has arrived in your UPI app, before you print.` }),
+    facts && h("p", { className: "soft", textContent: facts }),
   ].filter(Boolean));
   // The page pictures are drawn once, so the scroll position stays.
   const key = [o.id, o.file_deleted].join();
   if (key !== panelPages) {
     panelPages = key;
-    const ink = pageSet(o.colour_pages);
-    const thumb = (page) => {
-      const isInk = ink.has(page), src = `/api/files/${o.file_id}/pages/${page}`, words = `Page ${page}, ${isInk ? "colour" : "black and white"}`;
-      const picture = h("button", { type: "button", className: isInk ? "ink" : "bw", title: `${words}. Click to see it larger.`, onclick: () => showPage(words, src, isInk) },
-        h("span", {}, h("img", { loading: "lazy", alt: "", src }), isInk && h("b", { className: "ink-strip" })), isInk ? `${page}, colour` : String(page));
-      picture.setAttribute("aria-label", words);
-      return picture;
-    };
     $("#panel-pages").replaceChildren(h("h3", { textContent: fileName(o) }), o.file_deleted
       ? h("p", { className: "soft", textContent: "Files are deleted a day after the order is finished, so there are no page pictures." })
-      : h("div", { className: "thumbs" }, ...[...pageSet(o.pages)].map(thumb)));
+      : figures(o.file_id, pageSet(o.pages), o.colour_pages));
   }
-  const { main, others } = actions(o);
-  $("#panel-actions").replaceChildren(...(main ? [button(main.label, main.run, "main")] : []), ...others.filter(Boolean).map((item) => button(item.label, item.run)));
+  const { main, others } = actions(o), had = $("#panel-actions").contains(document.activeElement) ? document.activeElement.textContent : null;
+  $("#panel-actions").replaceChildren(...(main ? [button(main.label, main.run, "main")] : []), ...others.filter(Boolean).map((item) => button(item.label, item.run, "link")));
+  if (had) ([...$("#panel-actions").children].find((one) => one.textContent === had) ?? $("#panel-close")).focus({ preventScroll: true });
 }
 function showPage(title, src, isInk) {
   $("#page-title").textContent = title;
@@ -370,33 +404,34 @@ addEventListener("keydown", (event) => {
   if (event.key === "Escape" && !$("dialog[open]") && !menu.matches(":popover-open")) closePanel();
 });
 
-// ---- Completed orders ----
+// ---- Today ----
 
-function drawCompleted() {
-  const text = searchText();
-  const all = data.orders.filter((o) => o.state === "completed");
+/** Only what is recorded: what was marked paid, and what was handed over. */
+function drawToday() {
+  const { orders, today } = data, text = typed("#search-today");
+  const all = orders.filter((o) => o.state === "completed"), owing = unpaid(orders).length;
   const list = all.filter((o) => matches(o, text)).sort((a, b) => b.closed_at - a.closed_at);
-  $("#show-completed").textContent = showCompleted ? "Back to orders" : `Show ${count(all.length, "completed order")}`;
-  $("#completed-bar").hidden = !showCompleted && !all.length;
-  $("#completed").hidden = !showCompleted;
-  $("#lanes").hidden = $("#lane-tabs").hidden = showCompleted;
-  const box = $("#completed"), title = h("h2", { textContent: `Completed today ${text ? `(${list.length} of ${all.length})` : ""}` });
-  if (!list.length) return box.replaceChildren(title, h("p", { className: "empty", textContent: all.length ? "No completed order matches your search." : "Nothing is completed yet today. Orders come here when you press “Handed over”." }));
-  let body = box.querySelector("tbody");
-  if (!body) {
-    body = h("tbody");
-    const th = (label, className = "") => h("th", { scope: "col", textContent: label, className });
-    box.replaceChildren(title, h("table", {}, h("thead", {}, h("tr", {}, th("Order", "w-num"), th("Student"), th("File", "col-file"), th("Pages", "w-pages"), th("Collected", "w-time"), th("Amount", "w-money num"))), body));
-  } else box.firstChild.replaceWith(title);
-  sync(body, list, (o) => h("tr", { onclick: () => { if (openId !== o.id) openPanel(o.id); } },
-    h("td", { textContent: o.id }),
-    h("td", {}, h("button", { type: "button", className: "name", textContent: o.customer, title: o.customer })),
-    h("td", { className: "cut col-file", textContent: fileName(o), title: fileName(o) }),
-    h("td", { className: "w-pages" }, sheets(o.pages, o.colour_pages)),
-    h("td", { className: "w-time", textContent: clock(o.closed_at) }),
-    h("td", { className: "num", textContent: money(o.total) })));
+  $("#received").textContent = money(today.received);
+  $("#today-words").replaceChildren(...(today.orders ? [`Your ${count(today.orders, "order")} today ${today.orders === 1 ? "comes" : "come"} to ${money(sum(orders.filter((o) => isToday(o.created_at))))}. `] : ["No orders came in today yet. "]),
+    ...(owing ? [h("strong", { textContent: `${money(today.unpaid)} is not paid yet` }), `, from ${count(owing, "order")}. `] : []),
+    `You have printed ${count(today.printed, "page")}.`);
+  const bar = $("#today-bar"), whole = today.received + today.unpaid;
+  bar.hidden = $("#today-ends").hidden = !whole;
+  bar.max = whole || 1;
+  bar.value = today.received;
+  $("#today-ends").firstChild.textContent = `${money(today.received)} received`;
+  $("#today-ends").lastChild.textContent = `${money(today.unpaid)} not paid yet`;
+  $("#handed-title").textContent = all.length ? `Handed over today, ${money(sum(all))}` : "Handed over today";
+  $("#handed").hidden = !list.length;
+  $("#view-today .search").hidden = !all.length;
+  $("#handed-none").textContent = list.length ? "" : all.length ? "No handed-over order matches your search." : "Nothing is handed over yet today. Orders come here when you press “Hand over”.";
+  sync($("#handed tbody"), list, (o) => h("tr", { onclick: (event) => { if (!event.target.closest("button")) openPanel(o.id); } },
+    h("td", {}, sheets(o, 4)), h("td", {}, nameButton(o), h("p", { className: "soft", textContent: `Order ${o.id}` })),
+    h("td", {}, pagesAndFile(o)), h("td", { textContent: clock(o.closed_at) }), h("td", { textContent: money(o.total) })));
+  const inShop = sum(orders.filter((o) => o.state !== "completed" && o.paid_at && isToday(o.paid_at)));
+  $("#still-here").textContent = inShop ? `${all.length ? "Another " : ""}${money(inShop)} came from paid orders that are still in the shop.` : "";
 }
-$("#show-completed").onclick = () => { showCompleted = !showCompleted; closePanel(); drawCompleted(); };
+$("#search-today").oninput = () => { if (data) { drawToday(); markOpen(); } };
 
 // ---- First steps ----
 
@@ -435,22 +470,25 @@ const orderError = (text) => { orderForm.querySelector(".error").textContent = t
 function fileStatus(title, text) {
   $("#file-title").textContent = title;
   $("#file-status").textContent = text;
-  $("#drop").classList.toggle("filled", !!file);
+  $("#drop span").textContent = file ? "Choose another file" : "Choose a file";
+  $(".order-pages").classList.toggle("none", !file);
 }
+const chooseFile = ["Choose the student’s file", "Or drop it here. PDF, Word, JPG or PNG, up to 25 MB."];
 
 function clearOrder() {
   file = null;
   uploadNumber++;
   quoteNumber++;
   $("#previews").replaceChildren();
-  $("#page-help").hidden = true;
   $("#choices").disabled = $("#save-order").disabled = true;
   $("#quote").textContent = $("#quote-total").textContent = "";
   orderError("");
-  fileStatus("Choose the student's file", "PDF, Word, JPG or PNG, up to 25 MB");
+  fileStatus(...chooseFile);
 }
-
-$("#add").onclick = () => { orderForm.reset(); clearOrder(); $("#order-dialog").showModal(); $("#file").focus(); };
+/** What is typed stays when another page is opened, until it is saved or closed. */
+function leaveOrder() { orderForm.reset(); clearOrder(); location.hash = "orders"; }
+$("#close-order").onclick = leaveOrder;
+clearOrder();
 
 $("#file").onchange = async (event) => {
   clearOrder();
@@ -462,15 +500,14 @@ $("#file").onchange = async (event) => {
     const uploaded = await upload(chosen);
     if (mine !== uploadNumber) return; // another file was chosen meanwhile
     file = uploaded;
-    fileStatus(file.name, `${count(file.pageCount, "page")}. Click here to choose another file.`);
+    fileStatus(file.name, "Tap a page to print it in colour. Tap again for black and white.");
     $("#choices").disabled = false;
-    $("#page-help").hidden = false;
     $("#previews").replaceChildren(...Array.from({ length: file.pageCount }, (_, i) => previewPage(i + 1)));
     updateQuote();
     orderForm.elements.customer.focus({ preventScroll: true });
   } catch (error) {
     if (mine !== uploadNumber) return;
-    fileStatus("Choose another file", "PDF, Word, JPG or PNG, up to 25 MB");
+    fileStatus(...chooseFile);
     orderError(error.message);
   }
 };
@@ -484,7 +521,7 @@ function previewPage(page) {
       orderForm.elements.colourPages.value = [...colour].sort((a, b) => a - b).join(",");
       updateQuote();
     },
-  }, h("span", { className: "page" }, h("img", { loading: "lazy", alt: "", src: `/api/files/${file.id}/pages/${page}` }), h("b", { className: "ink-strip" })), h("span"));
+  }, picture(file.id, page, true), h("span"));
 }
 
 async function updateQuote() {
@@ -494,18 +531,19 @@ async function updateQuote() {
   const selected = pageSet(pagesText || `1-${file.pageCount}`, file.pageCount), colour = pageSet(orderForm.elements.colourPages.value, file.pageCount);
   [...$("#previews").children].forEach((button, i) => {
     const page = i + 1, isColour = colour.has(page);
-    button.className = !selected.has(page) ? "off bw" : isColour ? "colour" : "bw";
+    button.className = !selected.has(page) ? "off bw" : isColour ? "ink" : "bw";
     button.setAttribute("aria-pressed", isColour);
-    button.querySelector(".ink-strip").hidden = !isColour || !selected.has(page);
-    button.lastChild.textContent = `${page}, ${!selected.has(page) ? "not printed" : isColour ? "colour" : "black"}`;
+    button.setAttribute("aria-label", `Page ${page} in colour${selected.has(page) ? "" : ", not printed"}`);
+    button.lastChild.textContent = !selected.has(page) ? `${page}, not printed` : isColour ? `${page}, colour` : page;
   });
   try {
     const q = await api("POST", "/api/quote", choices());
     if (mine !== quoteNumber) return;
     orderError("");
     $("#quote-total").textContent = money(q.total);
-    $("#quote").textContent = `${[q.bwCount && `${q.bwCount} black and white × ${money(q.bwPrice)}`, q.colourCount && `${q.colourCount} colour × ${money(q.colourPrice)}`].filter(Boolean).join(", ")}. `
-      + (q.printsNow ? "Prints now, pays at collection." : q.trusted ? `Above the ${money(data.settings.trusted_limit)} limit, so it must be paid first.` : "Prints after payment.");
+    const { copies } = choices();
+    $("#quote").replaceChildren(`${[q.bwCount && `${q.bwCount / copies} black and white`, q.colourCount && `${q.colourCount / copies} colour`].filter(Boolean).join(", ")}. ${count(copies, "copy", "copies")}.`,
+      h("span", { textContent: q.printsNow ? "Prints now, pays at collection." : q.trusted ? `Above the ${money(data.settings.trusted_limit)} limit, so it must be paid first.` : "Prints after payment." }));
     $("#save-order").disabled = false;
   } catch (problem) {
     if (mine !== quoteNumber) return;
@@ -522,7 +560,7 @@ orderForm.onsubmit = async (event) => {
   $("#save-order").disabled = true;
   try {
     const order = await api("POST", "/api/orders", choices());
-    $("#order-dialog").close();
+    leaveOrder();
     toast(`Added: order ${order.id} for ${order.customer}, ${money(order.total)}`);
     refresh();
   } catch (error) {
@@ -565,7 +603,7 @@ function newChat() {
   $("#chat-text").value = "";
   chatError("");
   chatStart.classList.remove("started");
-  $("#chat-start-help").textContent = "Fill this in before the first message.";
+  $("#chat-start-help").textContent = "A test chat. WhatsApp is not connected yet. Say who the student is, then send a file.";
   $("#chat-file").hidden = false;
   for (const input of chatStart.querySelectorAll("input")) input.disabled = false;
   chatLog.replaceChildren(h("p", { className: "empty", textContent: "Send a PDF, Word file or photo, as a student would. The shop answers with choices to tap. After “Customize”, type what you want, for example “front page colour, rest black”." }));
@@ -576,13 +614,16 @@ $("#chat-again").onclick = () => { newChat(); $("#chat-text").focus(); };
 /** What the server says it understood so far. Nothing here is guessed on this screen. */
 function showChoice(c) {
   const box = $("#understood");
-  if (!c) return box.replaceChildren(h("p", { className: "soft", textContent: "The pages, colours and price show here when the shop has read a file." }));
-  const decided = [c.colour, c.bw].filter(Boolean).join(","), open = pageSet(c.open).size;
+  if (!c) return box.replaceChildren(h("p", { className: "soft", textContent: "The pages and the price show here when the shop has read a file." }));
+  const open = pageSet(c.open).size, all = pageSet([c.colour, c.bw, c.open].filter(Boolean).join(","));
+  const key = [c.fileId, c.colour, c.bw, c.open].join("/");
+  // The same pages keep their pictures, so the scroll position stays.
+  const pages = box.key === key ? box.querySelector(".figures") : c.fileId && figures(c.fileId, all, c.colour);
+  box.key = key;
   box.replaceChildren(...[
-    h("strong", { textContent: c.file }),
-    sheets(decided, c.colour, { open: c.open, big: true, max: 26 }),
+    pages,
     open > 0 && h("p", { className: "soft", textContent: "Colour or black and white is not chosen yet." }),
-    rows(c.price && colourRow(c.price.colourCount, c.price.colour), c.price && bwRow(c.price.bwCount, c.price.bw), copiesRow(c.copies, c.twoSided), c.price && ["Total", money(c.price.total), "total"]),
+    c.price && rows(colourRow(c.price.colourCount, c.price.colour), bwRow(c.price.bwCount, c.price.bw), [copyWords(c.copies, c.twoSided), money(c.price.total), "total"]),
     h("p", { className: "soft", textContent: "Nothing prints until the student confirms and the order is paid. Students you trust can print first and pay at the counter, up to your limit." }),
   ].filter(Boolean));
 }
@@ -597,11 +638,15 @@ chatLog.addEventListener("scroll", () => {
 new ResizeObserver(() => { chatHeight = chatLog.clientHeight; if (atEnd) toEnd(); }).observe(chatLog);
 function addMessage(who, at, ...content) {
   chatLog.querySelector(".empty")?.remove();
-  const bubble = h("div", { className: "bubble" }, ...content, h("time", { textContent: clock(at) }));
-  const message = h("div", { className: `message ${who}` }, bubble);
+  const message = h("div", { className: `bubble ${who}`, title: clock(at) }, ...content, h("time", { textContent: clock(at) }));
   chatLog.append(message);
   toEnd();
   return message;
+}
+/** A tapped choice is marked where it was tapped. An older one, or one from a list, shows as a message. */
+function addTap(text, at) {
+  const tapped = [...chatLog.querySelectorAll(".choices:not(.old) button")].find((one) => one.textContent === text);
+  if (tapped) tapped.classList.add("picked"); else addMessage("student", at, say(text));
 }
 /** The total stands out, as in the approved design. */
 const say = (text) => h("p", {}, ...text.split(/^(Total: .*)$/m).map((part, i) => (i % 2 ? h("strong", { textContent: part }) : part)));
@@ -609,16 +654,16 @@ const say = (text) => h("p", {}, ...text.split(/^(Total: .*)$/m).map((part, i) =
 function showReplies(replies, tapped = false, at = Date.now()) {
   for (const reply of replies) {
     for (const old of chatLog.querySelectorAll(".choices")) old.classList.add("old");
-    const message = addMessage("shop", at, say(reply.text), reply.showQr && h("img", { src: `/api/qr?${Date.now()}`, alt: "UPI QR code of the shop", onload: toEnd }));
+    addMessage("shop", at, say(reply.text), reply.showQr && h("img", { src: `/api/qr?${Date.now()}`, alt: "UPI QR code of the shop", onload: toEnd }));
     // Old buttons stay, as they do on a phone. The server ignores them safely.
     const send = (choice) => sendChat({ button: choice.id }, choice.title);
     const choices = h("div", { className: "choices" }, ...reply.buttons.map((b) => button(b.title, () => send(b))));
     if (reply.list) { // as in WhatsApp: one button that opens the rows
-      const open = h("button", { type: "button", onclick: () => showMenu(open, reply.list.rows.map((row) => ({ label: row.title, note: row.description, run: () => send(row) }))) }, icon("i-list"), reply.list.button);
+      const open = h("button", { type: "button", onclick: () => showMenu(open, reply.list.rows.map((row) => ({ label: row.title, note: row.description, run: () => send(row) }))) }, reply.list.button);
       open.setAttribute("aria-haspopup", "menu");
       choices.append(open);
     }
-    if (choices.children.length) message.append(choices);
+    if (choices.children.length) chatLog.append(choices);
     if (tapped) ((!reply.typing && choices.children[0]) || $("#chat-text")).focus({ preventScroll: true }); // the next choice, also with the keyboard
     if (reply.choice !== undefined) showChoice(reply.choice);
     toEnd();
@@ -636,7 +681,7 @@ async function post(path, body) {
 }
 function lockStudent() {
   for (const input of chatStart.querySelectorAll("input")) input.disabled = true;
-  $("#chat-start-help").textContent = "Press “New chat” to change this.";
+  $("#chat-start-help").textContent = `A test chat, as “${chatStart.elements.customer.value}”. WhatsApp is not connected yet. An order confirmed here is a real order.`;
   chatStart.classList.add("started");
 }
 function openChat(id) {
@@ -665,6 +710,7 @@ async function updateChat() {
     if (chatSeen.has(number)) continue;
     chatSeen.add(number);
     if (sender === "shop") showReplies([body], false, at);
+    else if (body.tapped) addTap(body.text, at);
     else addMessage("student", at, body.file && fileTag(body.file), body.text && say(body.text));
   }
 }
@@ -686,7 +732,7 @@ async function sendChat(body, shown) {
   chatBusy = true;
   chatError("");
   const id = chatId;
-  addMessage("student", Date.now(), say(shown));
+  if ("button" in body) addTap(shown, Date.now()); else addMessage("student", Date.now(), say(shown));
   try {
     const { replies } = await post(`/api/chats/${id}/messages`, body);
     if (id === chatId) showReplies(replies, "button" in body);
@@ -744,7 +790,7 @@ const settingsError = (text) => { settingsForm.querySelector(".error").textConte
 function setChanged(value, note = "") {
   changed = value;
   $("#undo-settings").hidden = !value;
-  $("#settings-state").textContent = value ? "Not saved yet" : note;
+  $("#settings-state").textContent = value ? "Not saved yet" : note || "Everything is saved";
 }
 
 function fillSettings() {
@@ -764,6 +810,7 @@ function fillSettings() {
   printersText = "";
   fillPrinters(true);
   setChanged(false);
+  showAnswers();
 }
 
 /** The printer list may come later than the page. It keeps what is chosen. */
@@ -772,7 +819,7 @@ function fillPrinters(fresh = false) {
   const text = JSON.stringify([agent.connected, agent.printers, s.bw_printer, s.colour_printer]);
   if (text === printersText) return;
   printersText = text;
-  $("#printer-help").textContent = agent.connected ? "Choose which printer to use for each kind of page." : "Start the print program to see the printers of this computer.";
+  $("#printer-help").textContent = agent.connected ? "Orders go to the right one by themselves." : "Start the print program to see the printers of this computer.";
   for (const [select, saved] of [[f.bwPrinter, s.bw_printer], [f.colourPrinter, s.colour_printer]]) {
     const current = fresh || !changed ? saved : select.value;
     const options = agent.printers.map((p) => h("option", { value: p.name, textContent: p.name }));
@@ -791,22 +838,39 @@ function printerHints() {
 }
 settingsForm.oninput = (event) => {
   if (event.target.name === "theme") return theme.set(event.target.value); // not a shop setting
-  if (event.target.id === "qr-file") $("#qr-picked").textContent = event.target.files[0] ? `${event.target.files[0].name}. Press Save to use it.` : "";
+  if (event.target.id === "qr-file") $("#qr-picked").textContent = event.target.files[0] ? `${event.target.files[0].name}. Press “Save settings” to use it.` : "";
   setChanged(true);
+  showAnswers();
   settingsError("");
   if (data) printerHints();
 };
 for (const choice of settingsForm.querySelectorAll("[name=theme]")) choice.checked = choice.value === theme.get();
 $("#undo-settings").onclick = fillSettings;
 
+const typedSettings = () => {
+  const f = settingsForm.elements;
+  return {
+    name: f.name.value, phone: f.phone.value, hours: f.hours.value, address: f.address.value,
+    bwPrice: Number(f.bwPrice.value), colourPrice: Number(f.colourPrice.value), trustedLimit: Number(f.trustedLimit.value),
+    bwPrinter: f.bwPrinter.value, bwTwoSided: f.bwTwoSided.checked, colourPrinter: f.colourPrinter.value, colourTwoSided: f.colourTwoSided.checked,
+  };
+};
+let answersNumber = 0;
+/** The server writes the answers, so they are the same as in a chat. */
+async function showAnswers() {
+  const mine = ++answersNumber, { bwPrice, colourPrice } = settingsForm.elements;
+  if (!bwPrice.validity.valid || !colourPrice.validity.valid) return; // half-typed: the last answers stay
+  let answers;
+  try { answers = await api("POST", "/api/settings/preview", typedSettings()); } catch { return; }
+  if (mine !== answersNumber) return;
+  $("#answers").replaceChildren(...answers.flatMap(({ question, answer }) => [
+    h("p", { className: "bubble student", textContent: question }), h("p", { className: "bubble", textContent: answer })]));
+}
+
 settingsForm.onsubmit = async (event) => {
   event.preventDefault();
-  const f = settingsForm.elements;
   try {
-    await api("PUT", "/api/settings", {
-      name: f.name.value, phone: f.phone.value, hours: f.hours.value, address: f.address.value, bwPrice: Number(f.bwPrice.value), colourPrice: Number(f.colourPrice.value), trustedLimit: Number(f.trustedLimit.value),
-      bwPrinter: f.bwPrinter.value, bwTwoSided: f.bwTwoSided.checked, colourPrinter: f.colourPrinter.value, colourTwoSided: f.colourTwoSided.checked,
-    });
+    await api("PUT", "/api/settings", typedSettings());
     if ($("#qr-file").files[0]) await api("PUT", "/api/qr", $("#qr-file").files[0]);
     setChanged(false);
     await refresh();
@@ -817,20 +881,26 @@ settingsForm.onsubmit = async (event) => {
 
 // ---- Moving around ----
 
+let view = "orders";
 function route() {
-  const [view, part] = location.hash.slice(1).split("-");
-  const name = ["orders", "messages", "settings"].includes(view) ? view : "orders";
-  for (const section of document.querySelectorAll(".view")) section.hidden = section.id !== `view-${name}`;
+  const [asked, part] = location.hash.slice(1).split("-"), before = view;
+  view = ["orders", "today", "add", "messages", "settings"].includes(asked) ? asked : "orders";
+  document.body.dataset.view = view;
+  for (const section of document.querySelectorAll(".view")) section.hidden = section.id !== `view-${view}`;
   for (const link of document.querySelectorAll("#side a")) {
-    if (link.hash === `#${name}`) link.setAttribute("aria-current", "page"); else link.removeAttribute("aria-current");
+    if (link.hash === `#${view === "add" ? "orders" : view}`) { link.setAttribute("aria-current", "page"); if (narrow.matches) link.scrollIntoView({ block: "nearest", inline: "nearest" }); }
+    else link.removeAttribute("aria-current");
   }
-  if (name === "settings" && !changed) fillSettings();
-  if (name === "settings" && part) {
+  if (view !== before && narrow.matches) scrollTo(0, 0);
+  if (openId !== null && ["orders", "today"].includes(view) && view !== openView) closePanel();
+  if (view === "add") (file ? orderForm.elements.customer : $("#file")).focus({ preventScroll: true });
+  if (view === "settings" && !changed) fillSettings();
+  if (view === "settings" && part) {
     const group = $(`#set-${part}`);
     group?.scrollIntoView({ block: "nearest" });
     group?.querySelector("select, input")?.focus({ preventScroll: true });
   }
-  if (name === "messages") { toEnd(); $("#chat-text").focus(); } // a message may have come while it was hidden
+  if (view === "messages") { toEnd(); if (!narrow.matches) $("#chat-text").focus(); } // a message may have come while it was hidden
   if (data) showNotice();
 }
 addEventListener("hashchange", route);

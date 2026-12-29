@@ -50,7 +50,7 @@ function begin({ pages = 10, found = "3,7-8" as string | null, text = "", truste
     return last;
   };
   const orders = () => shop.overview().orders as unknown as { id: number; state: string; pages: string; colour_pages: string; copies: number; two_sided: number; total: number; paid_at: number | null; pay_by: string | null }[];
-  return { id: started.id, shop, say: (t: string) => send({ text: t }), tap, send, orders, last: () => last };
+  return { id: started.id, fileId, shop, say: (t: string) => send({ text: t }), tap, send, orders, last: () => last };
 }
 const colourStep = ["All black and white", "All colour", "Customize"];
 const confirm = ["Yes, correct", "Change", "Cancel"];
@@ -233,7 +233,7 @@ test("a whole order", () => {
   assert.deepEqual(titles(chat.last()), confirm);
   const { choice } = chat.last();
   assert.deepEqual(choice, {
-    file: "Lab record.pdf", pageCount: 10, colour: "1", bw: "2-10", open: "", copies: 2, twoSided: false,
+    file: "Lab record.pdf", fileId: chat.fileId, pageCount: 10, colour: "1", bw: "2-10", open: "", copies: 2, twoSided: false,
     price: { bwCount: 18, colourCount: 2, bw: 3600, colour: 2000, total: 5600 },
   });
   assert.equal(chat.orders().length, 0);
@@ -558,4 +558,12 @@ test("an older database keeps its orders", async () => {
   orderReady(again, 1);
   again.handOver(1, false);
   assert.equal(again.order(1).state, "completed");
+});
+
+test("a tap is kept as a tap, so the page can mark the button after a reload", () => {
+  const chat = begin();
+  chat.tap("All colour");
+  chat.say("2 copies");
+  const students = openChat(chat.shop, chat.id, 0).messages.filter((m) => m.sender === "student").map((m) => m.body as { text: string; tapped?: true });
+  assert.deepEqual(students.slice(-2).map((m) => [m.text, m.tapped]), [["All colour", true], ["2 copies", undefined]]);
 });

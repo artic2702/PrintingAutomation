@@ -6,32 +6,28 @@
 <title>Print shop</title>
 <script src="/theme.js"></script>
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="preload" href="/fonts/public-sans-latin.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/style.css">
 <script type="module" src="/app.js"></script>
 </head>
-<body>
+<body data-view="orders">
 <svg width="0" height="0" aria-hidden="true" class="sprite">
-  <symbol id="i-orders" viewBox="0 0 24 24"><path d="M6 3h9l4 4v14H6zM15 3v4h4M9 12h7M9 16h7"/></symbol>
-  <symbol id="i-messages" viewBox="0 0 24 24"><path d="M4 5h16v11H10l-5 4v-4H4z"/></symbol>
-  <symbol id="i-settings" viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9M13 7a2 2 0 1 0 4 0a2 2 0 1 0-4 0M7 17a2 2 0 1 0 4 0a2 2 0 1 0-4 0"/></symbol>
-  <symbol id="i-printer" viewBox="0 0 24 24"><path d="M7 9V3h10v6M7 18H4V9h16v9h-3M7 14h10v7H7z"/></symbol>
   <symbol id="i-search" viewBox="0 0 24 24"><path d="M10.500 4a6.500 6.500 0 1 0 0 13a6.500 6.500 0 0 0 0-13M15.500 15.500L20 20"/></symbol>
-  <symbol id="i-add" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
-  <symbol id="i-more" viewBox="0 0 24 24"><path d="M6 12h.01M12 12h.01M18 12h.01" stroke-width="2.600"/></symbol>
-  <symbol id="i-close" viewBox="0 0 24 24"><path d="M7 7l10 10M17 7L7 17"/></symbol>
   <symbol id="i-warning" viewBox="0 0 24 24"><path d="M12 4l9 16H3zM12 10v4M12 17h.01"/></symbol>
   <symbol id="i-file" viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6zM14 3v4h4"/></symbol>
-  <symbol id="i-list" viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"/></symbol>
-  <symbol id="i-attach" viewBox="0 0 24 24"><path d="M19 11.500l-7.300 7.300a4.500 4.500 0 0 1-6.400-6.400l7.700-7.700a3 3 0 0 1 4.300 4.300l-7.600 7.600a1.500 1.500 0 0 1-2.200-2.200l6.800-6.700"/></symbol>
+  <symbol id="i-send-file" viewBox="0 0 24 24"><path d="M12 16V4M7 9l5-5 5 5M4 15v5h16v-5"/></symbol>
 </svg>
 
-<nav id="side" aria-label="Main menu">
-  <p id="shop-name">Print shop</p>
-  <a href="#orders"><svg><use href="#i-orders"/></svg>Orders</a>
-  <a href="#messages"><svg><use href="#i-messages"/></svg>Student messages</a>
-  <a href="#settings"><svg><use href="#i-settings"/></svg>Settings</a>
+<header id="side">
+  <p id="shop-name">My print shop</p>
+  <nav aria-label="Main menu">
+    <a href="#orders">Orders</a>
+    <a href="#today">Today</a>
+    <a href="#messages">Student messages</a>
+    <a href="#settings">Settings</a>
+  </nav>
   <div id="printer-state" role="status"></div>
-</nav>
+</header>
 
 <main>
   <div id="notice" role="alert" hidden></div>
@@ -41,162 +37,179 @@
       <dl id="numbers"></dl>
       <div class="tools">
         <label class="search"><svg><use href="#i-search"/></svg><input id="search" type="search" placeholder="Find an order" aria-label="Find an order by name, phone, file or number"></label>
-        <button id="add"><svg><use href="#i-add"/></svg>Add an order</button>
+        <a class="button" id="add" href="#add">Add an order</a>
       </div>
     </header>
-    <div class="desk">
+    <div class="split">
       <div class="work">
         <ol id="setup" aria-label="Before your first order" hidden></ol>
-        <div id="lane-tabs" role="group" aria-label="Show"></div>
         <div id="lanes"></div>
-        <div id="completed" hidden></div>
-        <div id="completed-bar"><button type="button" id="show-completed"></button></div>
       </div>
       <aside id="panel" aria-labelledby="panel-name" hidden>
         <header>
           <div id="panel-head"></div>
-          <button type="button" id="panel-close" class="icon" aria-label="Close order"><svg><use href="#i-close"/></svg></button>
+          <button type="button" id="panel-close" aria-label="Close order">Close</button>
         </header>
-        <div class="scroll">
-          <div id="panel-pages"></div>
-          <div id="panel-facts"></div>
-        </div>
+        <div id="panel-pages"></div>
+        <div id="panel-facts"></div>
         <footer id="panel-actions"></footer>
       </aside>
     </div>
   </section>
 
+  <section id="view-today" class="view" aria-label="Today" hidden>
+    <div class="split">
+      <div id="today">
+        <div class="sum">
+          <div><h1>Received today</h1><p id="received"></p></div>
+          <div>
+            <p id="today-words"></p>
+            <progress id="today-bar" aria-label="Received, of all the money for these orders"></progress>
+            <p id="today-ends"><span></span><span></span></p>
+          </div>
+        </div>
+        <div class="handed">
+          <h2 id="handed-title"></h2>
+          <label class="search"><svg><use href="#i-search"/></svg><input id="search-today" type="search" placeholder="Find an order" aria-label="Find a handed-over order by name, phone, file or number"></label>
+        </div>
+        <div class="wide">
+          <table id="handed" hidden>
+            <thead><tr><th scope="col">Printed</th><th scope="col">Student</th><th scope="col">Pages and file</th><th scope="col">Collected</th><th scope="col">Amount</th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <p id="handed-none" class="soft"></p>
+        <p id="still-here" class="soft"></p>
+      </div>
+    </div>
+  </section>
+
+  <section id="view-add" class="view" aria-label="Add an order" hidden>
+    <form id="order-form" class="split">
+      <section class="order-pages">
+        <header>
+          <div><h1 id="file-title"></h1><p id="file-status" class="soft" role="status"></p></div>
+          <label class="button" id="drop"><span></span><input id="file" type="file" aria-label="The student's file: PDF, Word, JPG or PNG, up to 25 MB" accept=".pdf,.docx,.doc,.jpg,.jpeg,.png" required></label>
+        </header>
+        <div id="previews"></div>
+      </section>
+      <div class="order-side">
+        <fieldset id="choices" disabled>
+          <label>Student’s name <input name="customer" maxlength="80" required autocomplete="off"></label>
+          <label>Phone (optional) <input name="phone" type="tel" maxlength="20" autocomplete="off"></label>
+          <div class="pair">
+            <label>Pages to print <input name="pages" placeholder="All, or 1-10" autocomplete="off"></label>
+            <label class="copies">Copies <input name="copies" type="number" min="1" max="99" value="1" required></label>
+          </div>
+          <label>Colour pages <input name="colourPages" placeholder="None, or 3,7-8" autocomplete="off"></label>
+          <div>
+            <label class="check"><input name="twoSided" type="checkbox"> <span>Print on both sides</span></label>
+            <label class="check"><input name="trusted" type="checkbox"> <span>Trusted student: print now, pay at collection</span></label>
+          </div>
+        </fieldset>
+        <footer>
+          <div role="status"><strong id="quote-total"></strong><p id="quote"></p></div>
+          <p class="error" role="alert"></p>
+          <div class="pair"><button id="save-order" class="main" disabled>Add order</button><button type="button" id="close-order">Close</button></div>
+        </footer>
+      </div>
+    </form>
+  </section>
+
   <section id="view-messages" class="view" aria-label="Student messages" hidden>
-    <header class="top">
-      <div><h1>Try a student message</h1><p class="soft">Send a file, then tap the choices, as a student does. Typing counts only after “Customize”, or as a question. An order you confirm here is a real order.</p></div>
-      <button type="button" id="chat-again">New chat</button>
-    </header>
-    <div class="desk">
+    <div class="split">
       <section id="chat" aria-label="Chat">
         <div id="chat-log" role="log" aria-label="Messages" tabindex="0"></div>
         <form id="chat-form">
           <p class="error" role="alert"></p>
-          <p id="chat-picked" hidden><svg><use href="#i-file"/></svg><span></span><button type="button" class="icon" aria-label="Remove the file"><svg><use href="#i-close"/></svg></button></p>
-          <label id="chat-file" class="icon" title="Send the file"><svg><use href="#i-attach"/></svg><input type="file" aria-label="Send the file: PDF, Word, JPG or PNG, up to 25 MB" accept=".pdf,.docx,.doc,.jpg,.jpeg,.png"></label>
+          <p id="chat-picked" hidden><svg><use href="#i-file"/></svg><span></span><button type="button" class="link">Remove</button></p>
+          <label id="chat-file" title="Send a file"><svg><use href="#i-send-file"/></svg><input type="file" aria-label="Send a file: PDF, Word, JPG or PNG, up to 25 MB" accept=".pdf,.docx,.doc,.jpg,.jpeg,.png"></label>
           <input id="chat-text" maxlength="500" placeholder="Type a message as the student" aria-label="Message" autocomplete="off">
           <button class="main">Send</button>
         </form>
       </section>
       <aside class="side-info">
-        <section aria-labelledby="understood-title">
-          <h2 id="understood-title">What the shop understood</h2>
-          <div id="understood"></div>
-        </section>
+        <header><h1>What will print</h1><button type="button" id="chat-again">New chat</button></header>
+        <p class="soft" id="chat-start-help"></p>
         <form id="chat-start">
-          <h2>The student</h2>
-          <p class="soft" id="chat-start-help">Fill this in before the first message.</p>
-          <label>Student's name <input name="customer" maxlength="80" value="Test student" required autocomplete="off"></label>
+          <label>Student’s name <input name="customer" maxlength="80" value="Test student" required autocomplete="off"></label>
           <label>Phone (optional) <input name="phone" type="tel" maxlength="20" autocomplete="off"></label>
-          <label class="check"><input name="trusted" type="checkbox"> The shop trusts this student</label>
+          <label class="check"><input name="trusted" type="checkbox"> <span>The shop trusts this student</span></label>
         </form>
+        <div id="understood"></div>
       </aside>
     </div>
   </section>
 
   <section id="view-settings" class="view" aria-label="Settings" hidden>
-    <form id="settings-form">
-      <header class="top">
-        <h1>Settings</h1>
-        <p class="error" role="alert"></p>
-        <p id="settings-state" class="soft" role="status"></p>
-        <button type="button" id="undo-settings" hidden>Undo changes</button>
-        <button class="main">Save</button>
-      </header>
+    <form id="settings-form" class="split">
       <div class="groups">
-        <div>
-          <section class="group" id="set-printers">
-            <div><h2>Printers</h2><p class="soft" id="printer-help"></p></div>
-            <div class="line">
+        <section class="group" id="set-printers">
+          <div><h2>Printers</h2><p id="printer-help"></p></div>
+          <div class="fields">
+            <div class="wide-field">
               <label>Black and white <select name="bwPrinter"></select></label>
-              <label class="check"><input name="bwTwoSided" type="checkbox"> I have seen it print on both sides by itself</label>
+              <label class="check"><input name="bwTwoSided" type="checkbox"> <span>Prints both sides by itself</span></label>
               <p class="hint" id="bw-hint"></p>
             </div>
-            <div class="line">
+            <div class="wide-field">
               <label>Colour <select name="colourPrinter"></select></label>
-              <label class="check"><input name="colourTwoSided" type="checkbox"> I have seen it print on both sides by itself</label>
+              <label class="check"><input name="colourTwoSided" type="checkbox"> <span>Prints both sides by itself</span></label>
               <p class="hint" id="colour-hint"></p>
             </div>
-          </section>
-          <section class="group" id="set-prices">
-            <div><h2>Prices</h2><p class="soft">New orders use these. Older orders keep their price. Students see the page prices.</p></div>
-            <div class="fields">
-              <label>Black and white, per page (₹) <input name="bwPrice" type="number" min="0" step="0.01" required></label>
-              <label>Colour, per page (₹) <input name="colourPrice" type="number" min="0" step="0.01" required></label>
-              <label>Trusted students print first up to (₹) <input name="trustedLimit" type="number" min="0" step="0.01" required></label>
-            </div>
-          </section>
-          <section class="group" id="set-shop">
-            <div><h2>Shop details</h2><p class="soft">Students see these when they ask. Leave a field empty if you do not want to share it.</p></div>
-            <div class="fields">
-              <label>Shop name <input name="name" maxlength="80" required></label>
-              <label>Phone (optional) <input name="phone" type="tel" maxlength="20" autocomplete="off"></label>
-              <label>Opening hours (optional) <input name="hours" maxlength="80" placeholder="Mon-Sat, 9 am to 7 pm" autocomplete="off"></label>
-              <label>Address (optional) <input name="address" maxlength="160" autocomplete="off"></label>
-            </div>
-          </section>
-        </div>
-        <div>
-          <section class="group" id="set-qr">
-            <div><h2>UPI QR picture</h2><p class="soft">Students get this with the amount to pay.</p></div>
-            <img id="qr-now" alt="Your UPI QR now" hidden>
-            <p id="qr-none">No QR yet</p>
-            <label class="button">Choose a new JPG or PNG<input id="qr-file" type="file" accept=".jpg,.jpeg,.png"></label>
-            <p class="hint" id="qr-picked"></p>
-          </section>
-          <fieldset class="group" id="appearance">
-            <legend>Appearance</legend>
-            <p class="soft">Changes at once, on this computer only.</p>
-            <label class="check"><input type="radio" name="theme" value="light"> Light</label>
-            <label class="check"><input type="radio" name="theme" value="dark"> Dark</label>
-            <label class="check"><input type="radio" name="theme" value="windows"> Same as Windows</label>
-          </fieldset>
-        </div>
+          </div>
+        </section>
+        <section class="group" id="set-prices">
+          <div><h2>Prices</h2><p>For new orders. Older orders keep their price.</p></div>
+          <div class="fields">
+            <label>Black and white, ₹ <input name="bwPrice" type="number" min="0" step="0.01" required></label>
+            <label>Colour, ₹ <input name="colourPrice" type="number" min="0" step="0.01" required></label>
+            <label class="limit">Trusted students, up to ₹ <input name="trustedLimit" type="number" min="0" step="0.01" required></label>
+          </div>
+        </section>
+        <section class="group" id="set-shop">
+          <div><h2>Shop details</h2><p>Leave a field empty if you do not want to share it.</p></div>
+          <div class="fields">
+            <label class="wide-field">Shop name <input name="name" maxlength="80" required></label>
+            <label class="wide-field">Phone <input name="phone" type="tel" maxlength="20" autocomplete="off"></label>
+            <label class="wide-field">Opening hours <input name="hours" maxlength="80" placeholder="Mon-Sat, 9 am to 7 pm" autocomplete="off"></label>
+            <label class="wide-field">Address <input name="address" maxlength="160" autocomplete="off"></label>
+          </div>
+        </section>
+        <section class="group" id="appearance" role="radiogroup" aria-labelledby="look-title">
+          <div><h2 id="look-title">Appearance</h2><p>Changes at once, on this computer only.</p></div>
+          <div class="looks">
+            <label class="light"><span class="look" aria-hidden="true"><i></i><i></i><i></i></span><span><input type="radio" name="theme" value="light"> Light</span></label>
+            <label class="dark"><span class="look" aria-hidden="true"><i></i><i></i><i></i></span><span><input type="radio" name="theme" value="dark"> Dark</span></label>
+            <label class="windows"><span class="look" aria-hidden="true"><i></i><i></i><i></i></span><span><input type="radio" name="theme" value="windows"> Same as Windows</span></label>
+          </div>
+        </section>
+        <footer>
+          <p class="error" role="alert"></p>
+          <p id="settings-state" class="soft" role="status"></p>
+          <button type="button" id="undo-settings" hidden>Undo changes</button>
+          <button class="main">Save settings</button>
+        </footer>
       </div>
+      <aside>
+        <h1>What students see</h1>
+        <p>The answers change as you type.</p>
+        <div id="answers" aria-live="polite"></div>
+        <section id="set-qr">
+          <h2>Your UPI QR</h2>
+          <p>Students get it with the amount to pay.</p>
+          <img id="qr-now" alt="Your UPI QR now" hidden>
+          <p id="qr-none">No QR yet</p>
+          <label class="button">Choose a picture<input id="qr-file" type="file" accept=".jpg,.jpeg,.png"></label>
+          <p id="qr-picked"></p>
+        </section>
+      </aside>
     </form>
   </section>
 </main>
 
 <div id="menu" popover role="menu"></div>
 <p id="toast" role="status" hidden></p>
-
-<dialog id="order-dialog" aria-labelledby="order-title">
-  <form id="order-form">
-    <header class="top">
-      <h2 id="order-title">Add an order</h2>
-      <button type="button" class="icon" data-close aria-label="Close"><svg><use href="#i-close"/></svg></button>
-    </header>
-    <div class="order-body">
-      <div class="order-pages">
-        <label id="drop"><svg><use href="#i-file"/></svg><strong id="file-title">Choose the student's file</strong><span id="file-status" role="status">PDF, Word, JPG or PNG, up to 25 MB</span>
-          <input id="file" type="file" accept=".pdf,.docx,.doc,.jpg,.jpeg,.png" required></label>
-        <p id="page-help" hidden>Click a page to print it in colour. Click again for black and white.</p>
-        <div id="previews"></div>
-      </div>
-      <fieldset id="choices" disabled>
-        <label>Student's name <input name="customer" maxlength="80" required autocomplete="off"></label>
-        <label>Phone (optional) <input name="phone" type="tel" maxlength="20" autocomplete="off"></label>
-        <div class="pair">
-          <label>Pages to print <input name="pages" placeholder="All, or 1-10" autocomplete="off"></label>
-          <label>Colour pages <input name="colourPages" placeholder="None, or 3,7-8" autocomplete="off"></label>
-        </div>
-        <label class="copies">Copies <input name="copies" type="number" min="1" max="99" value="1" required></label>
-        <label class="check"><input name="twoSided" type="checkbox"> Print on both sides</label>
-        <label class="check"><input name="trusted" type="checkbox"> Trusted student: print now, pay at collection</label>
-      </fieldset>
-    </div>
-    <footer>
-      <div class="quote" role="status"><strong id="quote-total"></strong><span id="quote"></span></div>
-      <p class="error" role="alert"></p>
-      <button type="button" data-close>Close</button>
-      <button id="save-order" class="main" disabled>Add order</button>
-    </footer>
-  </form>
-</dialog>
 
 <dialog id="qr-dialog" aria-labelledby="qr-title">
   <h2 id="qr-title"></h2>
@@ -206,7 +219,7 @@
 </dialog>
 
 <dialog id="page-dialog" aria-labelledby="page-title">
-  <header><h2 id="page-title"></h2><button type="button" class="icon" data-close aria-label="Close"><svg><use href="#i-close"/></svg></button></header>
+  <header><h2 id="page-title"></h2><button type="button" data-close>Close</button></header>
   <img id="page-big" alt="">
 </dialog>
 

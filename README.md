@@ -3,7 +3,7 @@
 Takes print orders for a college print shop, works out the price, and prints
 them once they are paid. Everything runs on one Windows computer.
 
-![The orders screen](docs/screenshots/orders-light.png)
+![The orders screen](docs/design/built/Orders.png)
 
 ## Start
 
@@ -29,12 +29,14 @@ kept. `docker compose down -v` also deletes all orders and files.
 1. Open Settings. Choose the printers, check the prices and add your UPI QR.
 2. Press "Add an order", choose a file and click the pages that need colour.
 3. When the student has paid, press "Mark paid and print".
-4. When the student collects it, press "Handed over".
+4. When the student collects it, press "Hand over". It then
+   moves to Today.
 
-Click an order to see its pages, price and other actions. Settings also has a light
-and a dark look, under Appearance. Each computer remembers its own choice.
+Click an order to see its pages, price and other actions. Today shows the money
+received and the orders handed over. Settings also has a light and a dark look,
+under Appearance. Each computer remembers its own choice.
 
-"Try a student message" shows what a student will see on WhatsApp, which is not
+"Student messages" shows what a student will see on WhatsApp, which is not
 connected yet. Send a file as the student. The shop answers with the page count,
 the pages that have colour and the prices, and the student taps: colour, copies,
 sides, yes, and how to pay. Only after "Customize" does the student type, for
@@ -70,7 +72,7 @@ the port to others before a login is added.
 
 - `server`: orders, prices and the dashboard. Student files are opened in a
   separate container without internet.
-- `docs/design`: the approved look of the dashboard. `docs/screenshots` shows the
+- `docs/design`: the approved look of the dashboard. `docs/design/built` shows the
   real one, with made-up names.
 - `print-agent`: the Windows print program. See [its README](print-agent/README.md).
 
