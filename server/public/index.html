@@ -148,7 +148,7 @@
   </section>
 
   <section id="view-settings" class="view" aria-label="Settings" hidden>
-    <form id="settings-form" class="split">
+    <form id="settings-form">
       <div class="groups">
         <section class="group" id="set-printers">
           <div><h2>Printers</h2><p id="printer-help"></p></div>
@@ -181,6 +181,17 @@
             <div id="paper-add"></div>
           </div>
         </section>
+        <section class="group" id="set-qr">
+          <div><h2>Your UPI QR</h2><p>Students get it with the amount to pay.</p></div>
+          <div class="qr">
+            <img id="qr-now" alt="Your UPI QR now" hidden>
+            <p id="qr-none">No QR yet</p>
+            <div>
+              <label class="button">Choose a picture<input id="qr-file" type="file" accept=".jpg,.jpeg,.png"></label>
+              <p id="qr-picked"></p>
+            </div>
+          </div>
+        </section>
         <section class="group" id="set-shop">
           <div><h2>Shop details</h2><p>Leave a field empty if you do not want to share it.</p></div>
           <div class="fields">
@@ -189,6 +200,10 @@
             <label class="wide-field">Opening hours <input name="hours" maxlength="80" placeholder="Mon-Sat, 9 am to 7 pm" autocomplete="off"></label>
             <label class="wide-field">Address <input name="address" maxlength="160" autocomplete="off"></label>
           </div>
+        </section>
+        <section class="group">
+          <div><h2>What students see</h2><p>The answers change as you type.</p></div>
+          <div id="answers" aria-live="polite"></div>
         </section>
         <section class="group" id="appearance" role="radiogroup" aria-labelledby="look-title">
           <div><h2 id="look-title">Appearance</h2><p>Changes at once, on this computer only.</p></div>
@@ -205,19 +220,6 @@
           <button class="main">Save settings</button>
         </footer>
       </div>
-      <aside>
-        <h1>What students see</h1>
-        <p>The answers change as you type.</p>
-        <div id="answers" aria-live="polite"></div>
-        <section id="set-qr">
-          <h2>Your UPI QR</h2>
-          <p>Students get it with the amount to pay.</p>
-          <img id="qr-now" alt="Your UPI QR now" hidden>
-          <p id="qr-none">No QR yet</p>
-          <label class="button">Choose a picture<input id="qr-file" type="file" accept=".jpg,.jpeg,.png"></label>
-          <p id="qr-picked"></p>
-        </section>
-      </aside>
     </form>
   </section>
 </main>

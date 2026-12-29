@@ -10,3 +10,5 @@ The owner approved this look on 29 December 2026. It replaces the earlier white 
 - `Settings`: shop settings
 
 Files starting with `Dark-` are the dark theme. Pictures ending in `-phone` show the narrow layout. `fonts` holds Public Sans, with its licence.
+
+Settings was made wider afterwards, at the request of the owner: it has no grey column any more, so `built/Settings.png` is the reference for it.
