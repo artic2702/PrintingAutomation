@@ -276,15 +276,15 @@ async function act(o, action, body, done) {
 /** What to put in which printer. One change of paper can be for several orders. */
 function paperTask(o) {
   const { paper, sheets, orders, printer } = o.paper_wait;
-  return o.paper ? `Put ${paper}, ${count(sheets, "sheet")}${orders > 1 ? ` for ${orders} orders` : ""}, in the ${printer}` : `Put normal A4 back in the ${printer}`;
+  return o.paper ? `When the ${printer} has stopped, put in ${paper}, ${count(sheets, "sheet")}${orders > 1 ? ` for ${orders} orders` : ""}` : `When the ${printer} has stopped, put normal A4 back in`;
 }
 
 /** What the shop should know about this order now, or null. */
 function stateLine(o) {
   if (o.state === "hold") return h("p", { className: "state held", textContent: capital(o.problem).replace(/\.$/, "") });
   if (o.paper_wait) return h("p", { className: "state load", textContent: paperTask(o) });
-  // An order with any colour page is printed on the colour printer.
-  if (o.state === "printing") return h("p", { className: "state now", textContent: o.at_printer ? `Printing on the ${o.colour_pages ? "colour" : "black-and-white"} printer` : "Waiting for the printer" });
+  // An order with any colour page is printed on the colour printer, and so are some papers.
+  if (o.state === "printing") return h("p", { className: "state now", textContent: o.at_printer ? `Printing on the ${o.colour_pages || o.paper_colour_printer ? "colour" : "black-and-white"} printer` : "Waiting for the printer" });
   if (toCheck(o)) return h("p", { className: "state now", textContent: `Printed. Check the paper${o.paid_at ? "" : ". Not paid yet"}` });
   if (o.state === "ready" && !o.paid_at) return h("p", { className: "state", textContent: "Not paid yet" });
   return null;
