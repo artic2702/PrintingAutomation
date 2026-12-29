@@ -1,10 +1,12 @@
 # Approved design
 
-The owner chose "Option 1: white with yellow". These pages are the reference for the dashboard's look and layout. The names, orders and amounts are made up.
+The owner approved this look on 29 December 2026. It replaces the earlier white and yellow one, which is still in the git history. The names, orders and amounts are made up.
 
-- `Orders`: main screen
-- `OrderOpen`: an order's side panel
-- `Messages`: Try a student message
+- `Orders`: homepage with three columns
+- `OrderOpen`: the homepage with one order open at the side
+- `AddOrder`: Add an order, as a full screen
+- `Today`: money received and orders handed over
+- `Messages`: Student messages (the test chat)
 - `Settings`: shop settings
 
-Files starting with `Dark-` are the same screens in the dark theme. The shopkeeper chooses light, dark, or the same as Windows.
+Files starting with `Dark-` are the dark theme. Pictures ending in `-phone` show the narrow layout. `fonts` holds Public Sans, with its licence.
